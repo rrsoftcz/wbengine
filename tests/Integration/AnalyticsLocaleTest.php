@@ -57,7 +57,7 @@ class AnalyticsLocaleTest extends TestCase
 
     private function overview(array $extra = []): array
     {
-        return (new Overview())->overview(['from' => '2026-10-27', 'to' => '2026-10-27', 'granularity' => 'day'] + $extra);
+        return (new Overview(new \DateTimeImmutable(self::NOW, new \DateTimeZone('UTC'))))->overview(['from' => '2026-10-27', 'to' => '2026-10-27', 'granularity' => 'day'] + $extra);
     }
 
     public function testEachLanguageIsRecordedAndTheTotalIsTheSum(): void

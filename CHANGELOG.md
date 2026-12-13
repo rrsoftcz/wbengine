@@ -12,6 +12,20 @@ reads this file to show its changelog page, so the structure is checked by a tes
 
 ## [Unreleased]
 
+### Added
+
+- Discovery (`GET /api/v2`) reports how far back the analytics overview answers, `capabilities.analytics.retention_days` (the `analytics.retentionDays` setting, 31 to 365). A central administration offered fixed periods of up to 62 days, so on a site that keeps 31 days its 60 day preset failed, and on a site that keeps a year it could not show more than 62 days.
+
+### Fixed
+
+- Analytics counted no article views and no box appearances, only page views. The boxes and the article of a page run while the CMS initializes, before the application confirms the response as a public HTML page, and the tracker dropped everything recorded before that confirmation, so `cms_analytics_daily` and `cms_analytics_totals` never got an `article` or `box` row and the cached copy of a page carried none either. The tracker now holds those events and counts them once the page is confirmed, for the same site only; a page that is never confirmed (logged in, private, an error, not HTML) still stores nothing. The lifetime article views were not affected, they come from `cms_articles.views`. Counts are correct from the update on, earlier days cannot be recovered.
+- A request without a `User-Agent` header (a health check, a monitor, many robots) raised a PHP 8.1+ deprecation for every rule of the mobile device detector: a flood in the error log, and with `display_errors` on, warnings printed into the page.
+- The analytics overview tests used fixed dates checked against the real current day, so they would have started failing on their own once those dates left the 62 day retention window (from 2026-12-26). `Analytics\Overview` takes an optional clock and the tests pin it.
+
+### Documentation
+
+- The README warns that a health check or uptime monitor that loads a page with `GET` is counted as page views (2,880 a day at a 30 second interval) and recommends `HEAD` or a static file.
+
 ## [6.7.1] - 2026-11-02
 
 ### Fixed
