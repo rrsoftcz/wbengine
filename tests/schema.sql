@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS `cms_users` (
   `user_ip` varchar(45) DEFAULT NULL,
   `locale` int DEFAULT '1',
   `role` varchar(20) NOT NULL DEFAULT 'user',
+  `disabled_at` bigint unsigned DEFAULT NULL,
   PRIMARY KEY (`user_id`),
   KEY `email` (`email`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
@@ -49,25 +50,6 @@ CREATE TABLE IF NOT EXISTS `cms_sites` (
   `acl` int DEFAULT '0',
   PRIMARY KEY (`site_id`),
   KEY `link` (`link`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
-
-CREATE TABLE IF NOT EXISTS `cms_refresh_tokens` (
-  `id` bigint unsigned NOT NULL AUTO_INCREMENT,
-  `user_id` int unsigned NOT NULL,
-  `family_id` char(32) NOT NULL,
-  `token_hash` char(64) NOT NULL,
-  `expires_at` int unsigned NOT NULL,
-  `created_at` int unsigned NOT NULL,
-  `family_started_at` int unsigned NOT NULL DEFAULT '0',
-  `used_at` int unsigned DEFAULT NULL,
-  `revoked_at` int unsigned DEFAULT NULL,
-  `ip` varchar(45) DEFAULT NULL,
-  `user_agent` varchar(255) DEFAULT NULL,
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `token_hash` (`token_hash`),
-  KEY `family_id` (`family_id`),
-  KEY `user_id` (`user_id`),
-  KEY `expires_at` (`expires_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `cms_boxes` (
@@ -107,7 +89,9 @@ CREATE TABLE IF NOT EXISTS `cms_articles` (
   `published` int NOT NULL DEFAULT '0',
   `author` varchar(255) DEFAULT NULL,
   `source` varchar(255) DEFAULT NULL,
-  PRIMARY KEY (`id`)
+  `hidden` tinyint NOT NULL DEFAULT '0',
+  PRIMARY KEY (`id`),
+  KEY `wb_articles_site` (`site_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
 
 CREATE TABLE IF NOT EXISTS `cms_site_translations` (
@@ -147,4 +131,81 @@ CREATE TABLE IF NOT EXISTS `cms_sessions` (
   `session_expire` int NOT NULL DEFAULT '0',
   `user_salt` varchar(32) DEFAULT NULL,
   PRIMARY KEY (`session_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- API v2 integrations: migrations/4.0.0/002 plus migrations/4.0.0/007 (last_used_at).
+CREATE TABLE IF NOT EXISTS `cms_api_integrations` (
+  `integration_id` int unsigned NOT NULL AUTO_INCREMENT,
+  `name` varchar(128) NOT NULL,
+  `key_hash` char(64) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+  `scopes` text NOT NULL,
+  `created_by` int unsigned NOT NULL,
+  `created_at` bigint unsigned NOT NULL,
+  `revoked_at` bigint unsigned DEFAULT NULL,
+  `last_used_at` bigint unsigned DEFAULT NULL,
+  PRIMARY KEY (`integration_id`),
+  UNIQUE KEY `api_integration_hash` (`key_hash`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `cms_api_audit` (
+  `audit_id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `integration_id` int unsigned DEFAULT NULL,
+  `central_actor` varchar(128) DEFAULT NULL,
+  `local_user_id` int unsigned DEFAULT NULL,
+  `action` varchar(64) NOT NULL,
+  `outcome` varchar(64) NOT NULL,
+  `detail` varchar(128) DEFAULT NULL,
+  `created_at` bigint unsigned NOT NULL,
+  PRIMARY KEY (`audit_id`),
+  KEY `api_audit_integration_time` (`integration_id`, `created_at`),
+  KEY `api_audit_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+-- Change log: migrations/4.0.0/005 plus migrations/4.8.0/008 (source, local_user_id, created_at indexes).
+CREATE TABLE IF NOT EXISTS `cms_api_changes` (
+  `change_id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `resource` varchar(32) NOT NULL,
+  `resource_id` varchar(64) NOT NULL,
+  `action` varchar(32) NOT NULL,
+  `before_data` longtext DEFAULT NULL,
+  `after_data` longtext DEFAULT NULL,
+  `integration_id` int unsigned NOT NULL,
+  `central_actor` varchar(128) DEFAULT NULL,
+  `source` varchar(8) NOT NULL DEFAULT 'v2',
+  `local_user_id` int unsigned DEFAULT NULL,
+  `created_at` bigint unsigned NOT NULL,
+  PRIMARY KEY (`change_id`),
+  KEY `api_changes_resource` (`resource`, `resource_id`, `change_id`),
+  KEY `api_changes_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `cms_api_drafts` (
+  `article_id` int unsigned NOT NULL,
+  `source_etag` char(66) NOT NULL,
+  `payload` longtext NOT NULL,
+  `revision_id` bigint unsigned NOT NULL,
+  PRIMARY KEY (`article_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `cms_api_revisions` (
+  `revision_id` bigint unsigned NOT NULL AUTO_INCREMENT,
+  `article_id` int unsigned NOT NULL,
+  `payload` longtext NOT NULL,
+  `action` varchar(32) NOT NULL,
+  `integration_id` int unsigned NOT NULL,
+  `central_actor` varchar(128) DEFAULT NULL,
+  `created_at` bigint unsigned NOT NULL,
+  PRIMARY KEY (`revision_id`),
+  KEY `api_revisions_article` (`article_id`, `revision_id`),
+  KEY `api_revisions_created` (`created_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
+CREATE TABLE IF NOT EXISTS `cms_password_resets` (
+  `token_hash` char(64) NOT NULL,
+  `user_id` int unsigned NOT NULL,
+  `created_at` bigint unsigned NOT NULL,
+  `expires_at` bigint unsigned NOT NULL,
+  `used_at` bigint unsigned DEFAULT NULL,
+  PRIMARY KEY (`token_hash`),
+  KEY `password_resets_user` (`user_id`,`used_at`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;

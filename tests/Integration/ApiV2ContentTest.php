@@ -26,8 +26,12 @@ class ApiV2ContentTest extends TestCase
         $sql = str_replace('CREATE TABLE IF NOT EXISTS', 'CREATE TEMPORARY TABLE', $sql);
         foreach (explode(';', $sql) as $statement) {
             if ('' === trim($statement)) { continue; }
+            // schema.sql already holds the API v2 tables that migration 002 would create again.
+            if (preg_match('/CREATE TEMPORARY TABLE\s+`?([a-z0-9_]+)/i', $statement, $match)) {
+                if (in_array($match[1], $this->tables, true)) { continue; }
+                $this->tables[] = $match[1];
+            }
             Db::query($statement);
-            if (preg_match('/CREATE TEMPORARY TABLE\s+`?([a-z0-9_]+)/i', $statement, $match)) { $this->tables[] = $match[1]; }
         }
         Db::query("ALTER TABLE cms_articles ADD content_format VARCHAR(20) NOT NULL DEFAULT 'legacy_html'");
         Db::query("ALTER TABLE cms_article_translations ADD content_format VARCHAR(20) NOT NULL DEFAULT 'legacy_html'");
@@ -36,7 +40,8 @@ class ApiV2ContentTest extends TestCase
         $this->key = $issued['key'];
         $this->actor = ['integration_id' => $issued['integration_id'], 'central_actor' => 'editor-9'];
         $registry = new BoxRegistry();
-        $registry->register('story', 'blog', 'story', ['variant' => ['full', 'compact']]);
+        $registry->register('story', 'blog', 'story', ['variant' => ['full', 'compact']], ['central'], ['renders' => 'article']);
+        $registry->register('promo', 'promo', 'show');
         $this->content = new ContentModel($registry, function (): void {
             // This SET is rejected while any transaction is active.
             Db::getConnection()->query('SET TRANSACTION READ WRITE');
@@ -327,6 +332,72 @@ class ApiV2ContentTest extends TestCase
         self::assertSame('New private draft', $list['data'][1]['draft_title']);
     }
 
+    public function testRecordsListTheLanguagesThatHaveATranslation(): void
+    {
+        $with = Db::insert('cms_sites', ['link' => '/translated/']);
+        $without = Db::insert('cms_sites', ['link' => '/plain/']);
+        Db::insert('cms_site_translations', ['site_id' => $with, 'locale' => 'de', 'title' => 'Titel']);
+        Db::insert('cms_site_translations', ['site_id' => $with, 'locale' => 'cs', 'title' => 'Nazev']);
+        $byId = [];
+        foreach ($this->content->collection('pages', [])['data'] as $row) { $byId[(int) $row['site_id']] = $row['translation_locales']; }
+        self::assertSame(['cs', 'de'], $byId[$with]);
+        self::assertSame([], $byId[$without]);
+        self::assertSame(['cs', 'de'], $this->content->read('pages', $with)['data']['translation_locales']);
+    }
+
+    public function testPagesAndBoxesCanBeSearchedWithEscapedWildcardsAndPagination(): void
+    {
+        Db::insert('cms_sites', ['link' => '/about/', 'title' => 'About us']);
+        Db::insert('cms_sites', ['link' => '/sale/', 'title' => '50% off']);
+        Db::insert('cms_sites', ['link' => '/other/', 'title' => '500 items']);
+        Db::insert('cms_sites', ['link' => '/a_b/', 'title' => 'Underscore']);
+        $titles = fn (string $search, array $extra = []) => array_column($this->content->collection('pages', ['search' => $search] + $extra)['data'], 'title');
+        self::assertSame(['About us'], $titles('about'));
+        self::assertSame(['50% off'], $titles('50%'));
+        self::assertSame(['Underscore'], $titles('a_b'));
+        self::assertSame(['Underscore'], $titles('/a_b/'));
+        self::assertSame([], $titles("x' OR '1'='1"));
+        $first = $this->content->collection('pages', ['search' => 'item', 'per_page' => 1]);
+        self::assertSame(['500 items'], array_column($first['data'], 'title'));
+        self::assertSame(1, $first['pagination']['total']);
+        $section = $this->content->create('sections', ['key' => 'central', 'title' => 'Central'], $this->actor)['data']['section_id'];
+        $this->content->create('boxes', ['name' => 'Story 100%', 'type' => 'story', 'section_id' => $section], $this->actor);
+        $this->content->create('boxes', ['name' => 'Promo banner', 'type' => 'promo', 'section_id' => $section], $this->actor);
+        $names = fn (string $search) => array_column($this->content->collection('boxes', ['search' => $search])['data'], 'name');
+        self::assertSame(['Promo banner'], $names('banner'));
+        self::assertSame(['Story 100%'], $names('100%'));
+        self::assertCount(2, $this->content->collection('boxes', [])['data']);
+        try { $this->content->collection('pages', ['search' => str_repeat('a', 101)]); self::fail('Long search accepted'); }
+        catch (Problem $e) { self::assertSame(400, $e->getCode()); }
+    }
+
+    public function testBoxesExposeReadOnlyRenderingMetadataAndPagesListTheirArticleBoxes(): void
+    {
+        $page = Db::insert('cms_sites', ['link' => '/p/', 'title' => 'P']);
+        $other = Db::insert('cms_sites', ['link' => '/q/', 'title' => 'Q']);
+        $section = $this->content->create('sections', ['key' => 'central', 'title' => 'Central'], $this->actor)['data']['section_id'];
+        $own = $this->content->create('boxes', ['name' => 'Own', 'type' => 'story', 'section_id' => $section, 'sites' => [$page]], $this->actor);
+        $shared = $this->content->create('boxes', ['name' => 'Shared', 'type' => 'story', 'section_id' => $section, 'shared' => 1], $this->actor);
+        $this->content->create('boxes', ['name' => 'Elsewhere', 'type' => 'story', 'section_id' => $section, 'sites' => [$other]], $this->actor);
+        $this->content->create('boxes', ['name' => 'Promo', 'type' => 'promo', 'section_id' => $section, 'sites' => [$page]], $this->actor);
+        Db::insert('cms_boxes', ['name' => 'Legacy', 'module' => 'Article', 'method' => 'getArticleBox', 'section_id' => $section, 'sites' => json_encode([(string) $page])]);
+        $legacy = (int) Db::fetchAssoc("SELECT id FROM cms_boxes WHERE name = 'Legacy'")['id'];
+        $read = $this->content->read('boxes', $own['data']['id'])['data'];
+        self::assertSame(['blog', 'story', true], [$read['module'], $read['method'], $read['renders_articles']]);
+        $rows = array_column($this->content->collection('boxes', [])['data'], null, 'name');
+        self::assertFalse($rows['Promo']['renders_articles']);
+        self::assertSame('promo', $rows['Promo']['module']);
+        self::assertTrue($rows['Legacy']['renders_articles']);
+        $ids = $this->content->read('pages', $page)['data']['article_box_ids'];
+        self::assertSame([(int) $own['data']['id'], (int) $shared['data']['id'], $legacy], $ids);
+        foreach (['module', 'method', 'renders_articles'] as $field) {
+            try { $this->content->update('boxes', $own['data']['id'], [$field => 'x'], $own['etag'], $this->actor); self::fail($field . ' accepted'); }
+            catch (Problem $e) { self::assertSame(400, $e->getCode()); }
+        }
+        try { $this->content->update('pages', $page, ['article_box_ids' => []], $this->content->read('pages', $page)['etag'], $this->actor); self::fail('article_box_ids accepted'); }
+        catch (Problem $e) { self::assertSame(400, $e->getCode()); }
+    }
+
     public function testBoxCannotMoveToAnUnregisteredExecutionNamespace(): void
     {
         $central = $this->content->create('sections', ['key' => 'central', 'title' => 'Central'], $this->actor);
@@ -501,5 +572,71 @@ class ApiV2ContentTest extends TestCase
             self::assertSame(0, Db::fetchAssoc('SELECT COUNT(*) AS n FROM cms_sections')['n']);
             self::assertSame([], $this->flushCounts);
         } finally { Db::query('SET SESSION sql_mode = ?', [$oldMode]); }
+    }
+
+    public function testV2WritesAreLoggedWithSourceActorAndTheirAuditRow(): void
+    {
+        $created = $this->content->create('pages', ['link' => '/logged/', 'title' => 'Logged'], $this->actor);
+        $change = Db::fetchAssoc('SELECT * FROM cms_api_changes');
+        self::assertSame('v2', $change['source']);
+        self::assertNull($change['local_user_id']);
+        self::assertSame('pages', $change['resource']);
+        self::assertSame((string) $created['data']['site_id'], $change['resource_id']);
+        self::assertSame('create', $change['action']);
+        self::assertSame($this->actor['integration_id'], $change['integration_id']);
+        self::assertSame('editor-9', $change['central_actor']);
+        self::assertSame('allowed', Db::fetchAssoc('SELECT outcome FROM cms_api_audit WHERE action = ?', ['pages.create:' . $created['data']['site_id']])['outcome']);
+    }
+
+    public function testRejectedWritesAreAuditedWithTheErrorCodeAndNoBodyOrAddress(): void
+    {
+        $directory = sys_get_temp_dir() . '/api-rejected-rate-' . bin2hex(random_bytes(8));
+        $controller = new \Wbengine\Api\V2(new \Wbengine\Api(), new Model(), $this->content, new \Wbengine\RateLimit\Limiter($directory));
+        try {
+            $token = 'Bearer ' . $this->key;
+            $created = $controller->handle('POST', '/api/v2/pages', $token, true, 'editor-9', '{"title":"Page","link":"/page/"}', [], null, '203.0.113.7');
+            $id = $created['body']['data']['site_id'];
+            self::assertSame(428, $controller->handle('PATCH', '/api/v2/pages/' . $id, $token, true, 'editor-9', '{"title":"SECRET-BODY-TEXT"}', [], null, '203.0.113.7')['status']);
+            self::assertSame(412, $controller->handle('PATCH', '/api/v2/pages/' . $id, $token, true, 'editor-9', '{"title":"SECRET-BODY-TEXT"}', [], '"stale"', '203.0.113.7')['status']);
+            self::assertSame(400, $controller->handle('POST', '/api/v2/pages', $token, true, 'editor-9', '[]')['status']);
+            self::assertSame(404, $controller->handle('DELETE', '/api/v2/pages/99999', $token, true, 'editor-9', '', [], '"x"')['status']);
+            $rows = Db::fetchAllAssoc('SELECT * FROM cms_api_audit WHERE outcome = ? ORDER BY audit_id', ['rejected']);
+            self::assertSame(['precondition_required', 'precondition_failed'], array_slice(array_column($rows, 'detail'), 0, 2));
+            self::assertContains('not_found', array_column($rows, 'detail'));
+            self::assertCount(4, $rows);
+            self::assertSame('pages.patch', $rows[0]['action']);
+            self::assertSame('editor-9', $rows[0]['central_actor']);
+            self::assertSame($this->actor['integration_id'], $rows[0]['integration_id']);
+            $dump = json_encode(Db::fetchAllAssoc('SELECT * FROM cms_api_audit'));
+            self::assertStringNotContainsString('SECRET-BODY-TEXT', $dump);
+            self::assertStringNotContainsString('203.0.113.7', $dump);
+            // A refused write is not a change.
+            self::assertSame(1, (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM cms_api_changes')['n']);
+        } finally {
+            foreach (glob($directory . '/*') ?: [] as $file) { unlink($file); }
+            if (is_dir($directory)) { rmdir($directory); }
+        }
+    }
+
+    public function testServerFailureGetsAReferenceInLogResponseAndAuditRow(): void
+    {
+        $directory = sys_get_temp_dir() . '/api-error-rate-' . bin2hex(random_bytes(8));
+        $failing = new class extends ContentModel {
+            public function __construct() { parent::__construct(new BoxRegistry(), function (): void {}); }
+            public function create(string $resource, array $data, array $actor): array { throw new \RuntimeException('SQL secret detail'); }
+        };
+        $controller = new \Wbengine\Api\V2(new \Wbengine\Api(), new Model(), $failing, new \Wbengine\RateLimit\Limiter($directory));
+        $oldLog = ini_set('error_log', '/dev/null');
+        try {
+            $response = $controller->handle('POST', '/api/v2/pages', 'Bearer ' . $this->key, true, 'editor-9', '{"title":"Page","link":"/page/"}');
+            self::assertSame(503, $response['status']);
+            self::assertSame('unavailable', $response['body']['error']['code']);
+            self::assertMatchesRegularExpression('/Reference: ([a-f0-9]{8})\./', $response['body']['error']['message']);
+            preg_match('/Reference: ([a-f0-9]{8})\./', $response['body']['error']['message'], $match);
+            $row = Db::fetchAssoc('SELECT * FROM cms_api_audit WHERE outcome = ?', ['error']);
+            self::assertSame('ref:' . $match[1], $row['detail']);
+            self::assertSame('pages.post', $row['action']);
+            self::assertStringNotContainsString('SQL secret detail', json_encode($response) . json_encode($row));
+        } finally { ini_set('error_log', $oldLog); }
     }
 }

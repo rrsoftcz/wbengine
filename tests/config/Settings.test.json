@@ -1,10 +1,6 @@
 {
   "timeZone": "Europe/Prague",
-  "codePage": "utf8",
-  "minimizeHtml": false,
-  "minimizeCss": false,
   "debug": false,
-  "cdnPath": "",
   "renderer": {
     "adapterName": "NativeRenderer",
     "templatesDir": "/View/",
@@ -20,13 +16,7 @@
     "username": "wb_test",
     "password": "wb_test"
   },
-  "jwt": {
-    "accessKey": "test-access-key-0123456789abcdef0123456789abcdef",
-    "refreshKey": "test-refresh-key-0123456789abcdef0123456789abcdef"
-  },
   "recaptcha": {
     "secretKey": ""
-  },
-  "cssFiles": [],
-  "ipAdmins": []
+  }
 }

@@ -182,18 +182,9 @@ class Config
     }
 
 
-    public static function getCdnPath(){
-        return self::$config->cdnPath;
-    }
-
     public static function getDbCredentials()
     {
         return new Value(self::$config->dbAdapterDefinition);
-    }
-
-    public static function getHtmlHeaderCharset()
-    {
-        return self::$config->codePage;
     }
 
     public static function getRendererTemplatesDir()
@@ -236,11 +227,6 @@ class Config
     public static function getRendererCompiledDir()
     {
         return self::_getProperty('renderer','compiledDir');
-    }
-
-    public static function getCssCollection()
-    {
-        return self::$config->cssFiles;
     }
 
     /**
@@ -323,6 +309,66 @@ class Config
         return $settings;
     }
 
+    /** First-party, identity-free site analytics settings. Disabled unless explicitly enabled. */
+    public static function getAnalyticsSettings(): array
+    {
+        $value = self::$config->analytics ?? null;
+        $settings = is_object($value) ? get_object_vars($value) : (is_array($value) ? $value : []);
+        $timezone = $settings['timezone'] ?? 'UTC';
+        try { new \DateTimeZone(is_string($timezone) ? $timezone : ''); }
+        catch (\Throwable) { throw new \InvalidArgumentException('analytics.timezone must be a valid IANA timezone.'); }
+        $retention = filter_var($settings['retentionDays'] ?? 62, FILTER_VALIDATE_INT);
+        if (false === $retention || $retention < 31 || $retention > 365) {
+            throw new \InvalidArgumentException('analytics.retentionDays must be an integer from 31 to 365.');
+        }
+        return ['enabled' => true === ($settings['enabled'] ?? false), 'timezone' => $timezone, 'retentionDays' => $retention];
+    }
+
+    /**
+     * Crawler settings for Seo\Crawlers (robots.txt and sitemap.xml), under "seo":
+     *   allowIndexing: false closes the whole site to crawlers (a staging copy), default true.
+     *   disallow: paths for robots.txt, each starting with "/".
+     *   sitemapExclude: links of pages to leave out of the sitemap, each starting with "/".
+     */
+    public static function getSeoSettings(): array
+    {
+        $value = self::$config->seo ?? null;
+        $settings = is_object($value) ? get_object_vars($value) : (is_array($value) ? $value : []);
+        $allow = $settings['allowIndexing'] ?? true;
+        if (!is_bool($allow)) { throw new \InvalidArgumentException('seo.allowIndexing must be true or false.'); }
+        $result = ['allowIndexing' => $allow];
+        foreach (['disallow', 'sitemapExclude'] as $name) {
+            $list = $settings[$name] ?? [];
+            if (!is_array($list)) { throw new \InvalidArgumentException('seo.' . $name . ' must be a list of paths.'); }
+            foreach ($list as $path) {
+                if (!is_string($path) || !preg_match('~^/[^\s]*$~D', $path)) { throw new \InvalidArgumentException('seo.' . $name . ' must be a list of paths starting with "/".'); }
+            }
+            $result[$name] = array_values($list);
+        }
+        return ['allowIndexing' => $result['allowIndexing'], 'disallow' => $result['disallow'], 'sitemapExclude' => $result['sitemapExclude']];
+    }
+
+    /**
+     * Retention of the change log and the audit trail. Both default to 365 days.
+     *   audit.retentionDays: cms_api_audit and cms_api_changes, 30 to 3650.
+     *   audit.revisionRetentionDays: cms_api_revisions (article draft history), 30 to 3650.
+     */
+    public static function getAuditSettings(): array
+    {
+        $value = self::$config->audit ?? null;
+        $settings = is_object($value) ? get_object_vars($value) : (is_array($value) ? $value : []);
+        $result = [];
+        foreach (['retentionDays', 'revisionRetentionDays'] as $name) {
+            $days = $settings[$name] ?? 365;
+            $days = is_int($days) || (is_string($days) && preg_match('/^[0-9]{1,5}$/D', $days)) ? (int) $days : false;
+            if (false === $days || $days < 30 || $days > 3650) {
+                throw new \InvalidArgumentException('audit.' . $name . ' must be an integer from 30 to 3650.');
+            }
+            $result[$name] = $days;
+        }
+        return $result;
+    }
+
     /**
      * Login rate limit settings with their defaults:
      *   enabled (true),
@@ -388,27 +434,6 @@ class Config
     }
 
     /**
-     * Return JWT signing keys as array('access' => string, 'refresh' => string).
-     * Environment variables WBENGINE_JWT_KEY and WBENGINE_JWT_REFRESH_KEY take precedence
-     * over the "jwt" section of the settings file. Missing keys are returned as null.
-     * @return array
-     */
-    public static function getJwtKeys()
-    {
-        $jwt = (is_object(self::$config) && isset(self::$config->jwt) && is_object(self::$config->jwt))
-            ? self::$config->jwt
-            : new \stdClass();
-
-        $access = getenv('WBENGINE_JWT_KEY');
-        $refresh = getenv('WBENGINE_JWT_REFRESH_KEY');
-
-        return array(
-            'access' => ($access !== false && $access !== '') ? $access : ($jwt->accessKey ?? null),
-            'refresh' => ($refresh !== false && $refresh !== '') ? $refresh : ($jwt->refreshKey ?? null),
-        );
-    }
-
-    /**
      * Return the reCAPTCHA secret key or null when it is not configured.
      * Environment variable WBENGINE_RECAPTCHA_SECRET takes precedence over "recaptcha.secretKey".
      * @return string|null
@@ -422,11 +447,6 @@ class Config
         return (is_object(self::$config) && isset(self::$config->recaptcha->secretKey))
             ? self::$config->recaptcha->secretKey
             : null;
-    }
-
-    public static function getAdminIpCollection()
-    {
-        return self::$config->ipAdmins;
     }
 
     public static function isDebugEnabled()
@@ -443,19 +463,6 @@ class Config
     {
         return self::_getValueTimeZone()->asString();
 //        return self::$config->timeZone;
-    }
-
-    public static function minimizeCss(){
-        return self::$config->minimizeCss;
-    }
-
-    /** @deprecated Since 4.0, Renderer::dispatch ignores this legacy setting. */
-    public static function minimizeHtml(){
-        return self::$config->minimizeHtml;
-    }
-
-    public static function minimizejs(){
-        return self::$config->minimizeJs;
     }
 
     private static function _getValueTimeZone(){

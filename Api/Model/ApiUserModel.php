@@ -20,7 +20,8 @@ use Wbengine\Model\ModelAbstract;
 use Wbengine\Db;
 use Wbengine\Api\Model\Exception\ApiModelException;
 use Wbengine\Db\Exception\DbException;
-use Wbengine\Api\Auth\RefreshTokens;
+use Wbengine\Audit\ChangeLog;
+use Wbengine\User\AccountState;
 use Wbengine\User\Password;
 use Wbengine\User\Role;
 
@@ -107,7 +108,7 @@ class ApiUserModel extends ModelAbstract
     public function getAuthorization($userId)
     {
         $row = Db::fetchAssoc(
-            sprintf("SELECT `user_id`, `role` FROM %s WHERE `user_id` = ? AND `user_id` > 0 LIMIT 1;", S_TABLE_USERS),
+            sprintf("SELECT `user_id`, `role` FROM %s WHERE `user_id` = ? AND `user_id` > 0%s LIMIT 1;", S_TABLE_USERS, AccountState::activeSql()),
             array((int) $userId)
         );
         return is_array($row) ? $row : null;
@@ -124,7 +125,7 @@ class ApiUserModel extends ModelAbstract
     public function getTokenIdentity($userId)
     {
         $row = Db::fetchAssoc(
-            sprintf("SELECT `user_id`, `username`, `email`, `role` FROM %s WHERE `user_id` = ? AND `user_id` > 0 LIMIT 1;", S_TABLE_USERS),
+            sprintf("SELECT `user_id`, `username`, `email`, `role` FROM %s WHERE `user_id` = ? AND `user_id` > 0%s LIMIT 1;", S_TABLE_USERS, AccountState::activeSql()),
             array((int) $userId)
         );
         return is_array($row) ? $row : null;
@@ -133,7 +134,8 @@ class ApiUserModel extends ModelAbstract
 
     public function countAdmins()
     {
-        return (int) Db::fetchAssoc(sprintf("SELECT COUNT(*) AS c FROM %s WHERE `role` = ?;", S_TABLE_USERS), array(Role::ADMIN))['c'];
+        // A disabled administrator cannot repair anything, so it does not count.
+        return (int) Db::fetchAssoc(sprintf("SELECT COUNT(*) AS c FROM %s WHERE `role` = ?%s;", S_TABLE_USERS, AccountState::activeSql()), array(Role::ADMIN))['c'];
     }
 
 
@@ -145,20 +147,6 @@ class ApiUserModel extends ModelAbstract
         $current = $this->getAuthorization($userId);
         if ($current && Role::ADMIN === $current['role'] && $this->countAdmins() <= 1) {
             throw new ApiModelException('The last administrator cannot be demoted or deleted.', 10);
-        }
-    }
-
-
-    /**
-     * Revoke every refresh token of a user. A missing token table must not break the
-     * user operation itself.
-     */
-    private function _revokeRefreshTokens($userId)
-    {
-        try {
-            (new RefreshTokens())->revokeAllForUser($userId);
-        } catch (\Throwable $e) {
-            error_log(__METHOD__ . ': ' . $e->getMessage());
         }
     }
 
@@ -184,15 +172,20 @@ class ApiUserModel extends ModelAbstract
     }
 
 
-    public function deleteUser($userId)
+    /**
+     * The optional $actor (local_user_id, or the cli actor) and $source (cli) attribute the change log row.
+     */
+    public function deleteUser($userId, array $actor = array(), string $source = 'cli')
     {
         $userId = $this->_checkId($userId);
         $this->_assertNotLastAdmin($userId);
+        $before = Db::fetchAssoc(sprintf("SELECT %s FROM %s WHERE `user_id` = ? LIMIT 1;", self::PUBLIC_COLUMNS, S_TABLE_USERS), array($userId));
 
         Db::query(sprintf("DELETE FROM %s WHERE `user_id` = ? LIMIT 1;", S_TABLE_USERS), array($userId));
-        // Read the row count first: revoking the tokens runs another statement.
         $deleted = (bool) Db::getAffected();
-        $this->_revokeRefreshTokens($userId);
+        if ($deleted && is_array($before)) {
+            ChangeLog::recordQuietly('user', $userId, 'delete', $before, null, $actor, $source);
+        }
 
         return array(
             "success" => $deleted,
@@ -202,7 +195,7 @@ class ApiUserModel extends ModelAbstract
     }
 
 
-    public function updateUser($userId, array $user)
+    public function updateUser($userId, array $user, array $actor = array(), string $source = 'cli')
     {
         $userId = $this->_checkId($userId);
 
@@ -211,16 +204,23 @@ class ApiUserModel extends ModelAbstract
             $this->_assertNotLastAdmin($userId);
         }
 
+        // Changed columns before the write, never the password: only a "password_changed" flag is logged.
+        $columns = array_values(array_diff(array_keys($data), array('password')));
+        $before = $columns ? Db::fetchAssoc(sprintf("SELECT %s FROM %s WHERE `user_id` = ? LIMIT 1;", implode(', ', array_map(array(Db::class, 'identifier'), $columns)), S_TABLE_USERS), array($userId)) : array();
+
         $updated = Db::update(S_TABLE_USERS, $data, array('user_id' => $userId));
-        if (array_key_exists('password', $data)) {
-            // A new password logs the user out of every device.
-            $this->_revokeRefreshTokens($userId);
+        if ($updated && is_array($before)) {
+            $after = array_diff_key($data, array('password' => 1));
+            if (array_key_exists('password', $data)) {
+                $after['passwordChanged'] = true;
+            }
+            ChangeLog::recordQuietly('user', $userId, 'update', $before, $after, $actor, $source);
         }
         return array("updated" => $updated);
     }
 
 
-    public function createUser($user, $exist)
+    public function createUser($user, $exist, array $actor = array(), string $source = 'cli')
     {
         if (true === $exist) {
             throw new ApiException("The user with this email already exist, please try another one.", 400);
@@ -238,6 +238,9 @@ class ApiUserModel extends ModelAbstract
 
         try {
             $id = Db::insert(S_TABLE_USERS, $user);
+            $after = array_diff_key($user, array('password' => 1));
+            $after['passwordSet'] = true;
+            ChangeLog::recordQuietly('user', $id, 'create', null, $after, $actor, $source);
             return array(
                 "success" => true,
                 "user_id" => $id,

@@ -22,9 +22,9 @@ use Wbengine\Application\Application;
  *    entries bounded by the number of sites;
  *  - the site does not require a login, and debug is off.
  *
- * Pages whose output depends on anything else (the device type, a language cookie,
- * the time of day) must not be cached this way: leave the page cache off, or extend
- * the key.
+ * The key varies by language (with i18n), host and device type (the boxes can be limited to
+ * devices). Pages whose output depends on anything else (a language cookie, the time of
+ * day) must not be cached this way: leave the page cache off, or extend the key.
  */
 class PageCache
 {
@@ -48,6 +48,12 @@ class PageCache
     public static function isBypassed(): bool
     {
         return self::$_bypassed;
+    }
+
+    /** Check an existing session cookie without starting or modifying a PHP session. */
+    public static function isLoggedInRequest(): bool
+    {
+        return self::_isLoggedIn();
     }
 
     /** @var callable|null returns the response headers, headers_list() unless replaced */
@@ -93,12 +99,12 @@ class PageCache
         }
 
         self::$_ttl = max(1, (int) ($pages['ttl'] ?? self::DEFAULT_TTL));
-        self::$_key = self::cacheKey($path);
+        self::$_key = self::cacheKey($path, (int) $app->getDeviceType());
         self::$_path = $path;
 
         $page = Cache::fetch(self::$_key, $found);
-        if ($found && is_array($page) && 2 === ($page['format'] ?? null)
-            && isset($page['body'], $page['etag'], $page['headers']) && is_array($page['headers'])) {
+        if ($found && is_array($page) && 3 === ($page['format'] ?? null)
+            && isset($page['body'], $page['etag'], $page['headers'], $page['analytics']) && is_array($page['headers']) && is_array($page['analytics'])) {
             self::_serve($page);
         }
 
@@ -110,15 +116,16 @@ class PageCache
     /**
      * The cache key of a page. With i18n the locale is part of it: the same URL can be shown
      * in different languages (chosen by cookie or Accept-Language), and a page in one
-     * language must never be served to a visitor of another.
+     * language must never be served to a visitor of another. The device type is part of it when
+     * given, because boxes can be limited to devices (device_min, device_strict).
      */
-    public static function cacheKey($path)
+    public static function cacheKey($path, $device = null)
     {
         // The absolute hreflang links of a page contain its host, so without a configured
         // baseUrl a copy belongs to one host: a forged Host header cannot poison the copies of
         // the real one.
         $host = (I18n::originFollowsHost() && '' !== I18n::origin()) ? substr(md5(I18n::origin()), 0, 8) . ':' : '';
-        return 'page:' . (I18n::isEnabled() ? I18n::locale() . ':' : '') . $host . $path;
+        return 'page:' . (I18n::isEnabled() ? I18n::locale() . ':' : '') . $host . (null === $device ? '' : 'd' . (int) $device . ':') . $path;
     }
 
 
@@ -234,6 +241,10 @@ class PageCache
         header('X-WBengine-Cache: HIT');
         header('ETag: ' . $page['etag']);
 
+        if (3 === ($page['format'] ?? null) && isset($page['analytics']) && is_array($page['analytics'])) {
+            \Wbengine\Analytics\Tracker::flushMetadata($page['analytics']);
+        }
+
         if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $page['etag']) {
             http_response_code(304);
             exit;
@@ -251,8 +262,9 @@ class PageCache
     {
         try {
             if (self::_mayStore($buffer)) {
+                $analytics = self::$_app->getAnalyticsTracker()->metadata();
                 Cache::store(self::$_key, array('body' => $buffer, 'etag' => '"' . md5($buffer) . '"',
-                    'headers' => self::_reusableHeaders(), 'format' => 2), self::$_ttl);
+                    'headers' => self::_reusableHeaders(), 'analytics' => $analytics, 'format' => 3), self::$_ttl);
                 self::_mark('MISS-STORED');
             } else {
                 self::_mark('BYPASS');

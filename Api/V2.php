@@ -8,6 +8,7 @@ use Wbengine\Api\V2\ContentModel;
 use Wbengine\Api\V2\ImageModel;
 use Wbengine\Api\V2\Resources;
 use Wbengine\Api\V2\Problem;
+use Wbengine\Api\V2\UsersModel;
 use Wbengine\Application\Env\Http;
 use Wbengine\RateLimit\Limiter;
 
@@ -18,25 +19,31 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
     private ?ContentModel $content;
     private ?Limiter $limiter;
     private ?ImageModel $images;
+    private ?\Wbengine\Analytics\Overview $analytics;
+    /** Identity and action of the current request once authorization succeeded, for failure audit. */
+    private ?array $context = null;
 
-    public function __construct(Api $api, ?Model $model = null, ?ContentModel $content = null, ?Limiter $limiter = null, ?ImageModel $images = null)
+    public function __construct(Api $api, ?Model $model = null, ?ContentModel $content = null, ?Limiter $limiter = null, ?ImageModel $images = null, ?\Wbengine\Analytics\Overview $analytics = null)
     {
         parent::__construct($api);
         $this->model = $model;
         $this->content = $content;
         $this->limiter = $limiter;
         $this->images = $images;
+        $this->analytics = $analytics;
     }
 
     public function getModel(): Model { return $this->model ??= new Model(); }
     public function getContentModel(): ContentModel { return $this->content ??= new ContentModel(); }
     public function getImageModel(): ImageModel { return $this->images ??= new ImageModel(); }
+    public function getAnalytics(): \Wbengine\Analytics\Overview { return $this->analytics ??= new \Wbengine\Analytics\Overview(); }
 
     /** Return a response independently of output; headers carry strong resource ETags. */
     public function handle(string $method, string $path, string $authorization = '', bool $secure = false, ?string $centralActor = null, string $body = '', array $query = [], ?string $ifMatch = null, ?string $clientIp = null): array
     {
         $path = rtrim((string) parse_url($path, PHP_URL_PATH), '/');
         $allow = 'GET';
+        $this->context = null;
         try {
             if (in_array($path, ['/api/v2', '/api/v2/capabilities'], true)) {
                 $this->method($method, ['GET']);
@@ -47,6 +54,46 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
                 $identity = $this->authorize(['discovery:read'], 'identity.read', $authorization, $secure, $centralActor, $clientIp);
                 $this->getModel()->audit($identity['integration_id'], $centralActor, 'identity.read', 'allowed');
                 return $this->response(Contract::success($identity));
+            }
+            if ('/api/v2/analytics/overview' === $path) {
+                $this->method($method, ['GET']);
+                $actor = $this->authorize(['analytics:read'], 'analytics.overview', $authorization, $secure, $centralActor, $clientIp);
+                return $this->readReply($this->response(Contract::success($this->getAnalytics()->overview($query))), $actor, 'analytics.overview');
+            }
+            if ('/api/v2/config' === $path) {
+                $this->method($method, ['GET']);
+                $actor = $this->authorize(['config:read'], 'config.read', $authorization, $secure, $centralActor, $clientIp);
+                return $this->readReply($this->response(Contract::success($this->effectiveConfig())), $actor, 'config.read');
+            }
+            if ('/api/v2/cache/flush' === $path) {
+                $this->method($method, ['POST']);
+                $actor = $this->authorize(['cache:write'], 'cache.flush', $authorization, $secure, $centralActor, $clientIp);
+                $actor['central_actor'] = $centralActor;
+                \Wbengine\Cache::flush();
+                \Wbengine\Audit\ChangeLog::record('cache', 'all', 'flush', null, null, $actor);
+                return $this->response(Contract::success(['flushed' => true]));
+            }
+            if (preg_match('~^/api/v2/users(?:/([1-9][0-9]{0,9})(/password-reset)?)?$~D', $path, $match)) {
+                $id = isset($match[1]) ? Resources::id($match[1]) : null; $reset = isset($match[2]);
+                $methods = null === $id ? ['GET', 'POST'] : ($reset ? ['POST'] : ['GET', 'PATCH']);
+                $allow = implode(', ', $methods); $this->method($method, $methods);
+                $actor = $this->authorize(['users:' . ('GET' === $method ? 'read' : 'write')], 'users.' . strtolower($method) . ($reset ? '.password_reset' : ''), $authorization, $secure, $centralActor, $clientIp);
+                $actor['central_actor'] = $centralActor;
+                $users = new UsersModel();
+                if ('GET' === $method) {
+                    return $this->readReply($this->response(null === $id ? $users->collection($query) : $users->read($id)), $actor, 'users.' . (null === $id ? 'list' : 'read'));
+                }
+                $result = match (true) {
+                    $reset => $users->passwordReset($id, $actor),
+                    'POST' === $method => $users->create(Contract::objectBody($body, ['email', 'username', 'firstname', 'lastname', 'role']), $actor),
+                    default => $users->update($id, Contract::objectBody($body, ['role', 'disabled', 'firstname', 'lastname']), $actor),
+                };
+                return $this->response($result, 'POST' === $method && !$reset ? 201 : 200, ['Cache-Control' => 'no-store']);
+            }
+            if ('/api/v2/changes' === $path) {
+                $this->method($method, ['GET']);
+                $actor = $this->authorize(['audit:read'], 'changes.list', $authorization, $secure, $centralActor, $clientIp);
+                return $this->readReply($this->response($this->getModel()->changeFeed($query)), $actor, 'changes.list');
             }
             if (preg_match('~^/api/v2/(articles|pages|menu|sections|boxes)(?:/([1-9][0-9]{0,9}))?$~D', $path, $match)) {
                 $resource = $match[1]; $id = isset($match[2]) ? Resources::id($match[2]) : null;
@@ -79,11 +126,11 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
                 if (!isset($data['change_id'])) { throw new Problem('missing_field', 'change_id is required.'); }
                 return $this->resourceResponse($this->getContentModel()->restoreStructure($resource, $id, $data['change_id'], $ifMatch, $actor));
             }
-            if (preg_match('~^/api/v2/articles/([1-9][0-9]{0,9})/(revisions|restore|publish|preview|metrics)$~D', $path, $match)) {
+            if (preg_match('~^/api/v2/articles/([1-9][0-9]{0,9})/(revisions|restore|publish|preview|metrics|hide|unhide)$~D', $path, $match)) {
                 $id = Resources::id($match[1]); $action = $match[2];
                 $methods = in_array($action, ['revisions', 'preview', 'metrics'], true) ? ['GET'] : ['POST'];
                 $allow = implode(', ', $methods); $this->method($method, $methods);
-                $scopes = match ($action) { 'publish' => ['articles:write', 'publish:write'], 'preview' => ['articles:read', 'preview:read'], 'restore' => ['articles:write'], default => ['articles:read'] };
+                $scopes = match ($action) { 'publish', 'hide', 'unhide' => ['articles:write', 'publish:write'], 'preview' => ['articles:read', 'preview:read'], 'restore' => ['articles:write'], default => ['articles:read'] };
                 $actor = $this->authorize($scopes, 'articles.' . $action, $authorization, $secure, $centralActor, $clientIp);
                 $actor['central_actor'] = $centralActor;
                 $content = $this->getContentModel();
@@ -93,8 +140,10 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
                     if (isset($query['locale']) && !is_string($query['locale'])) { throw new Problem('invalid_locale', 'Invalid locale.'); }
                     return $this->readReply($this->response(Contract::success($content->preview($id, $query['locale'] ?? null))), $actor, 'articles.preview');
                 }
-                $data = Contract::objectBody($body, 'restore' === $action ? ['revision_id'] : []);
+                // Hiding and showing take no input: an empty body is as good as {}.
+                $data = in_array($action, ['hide', 'unhide'], true) && '' === trim($body) ? [] : Contract::objectBody($body, 'restore' === $action ? ['revision_id'] : []);
                 if ('restore' === $action && !isset($data['revision_id'])) { throw new Problem('missing_field', 'revision_id is required.'); }
+                if (in_array($action, ['hide', 'unhide'], true)) { return $this->resourceResponse($content->setArticleHidden($id, 'hide' === $action, $ifMatch, $actor)); }
                 return $this->resourceResponse('restore' === $action ? $content->restore($id, $data['revision_id'], $ifMatch, $actor) : $content->publish($id, $ifMatch, $actor));
             }
             if (preg_match('~^/api/v2/translations/(site|menu|article)/([1-9][0-9]{0,9})/([a-z]{2,3}(?:_[A-Z]{2})?)$~D', $path, $match)) {
@@ -135,10 +184,41 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
         } catch (Problem $e) {
             $headers = 405 === $e->getCode() ? ['Allow' => $allow] : [];
             if (429 === $e->getCode()) { $headers['Retry-After'] = '300'; }
+            $message = $e->getMessage();
+            if ($e->getCode() >= 500) {
+                $reference = $this->failureReference(get_class($e) . ':' . $e->errorCode);
+                $this->auditFailure($method, 'error', 'ref:' . $reference);
+                return $this->response(Contract::error(new Problem($e->errorCode, $message . ' Reference: ' . $reference . '.', $e->getCode())), $e->getCode(), $headers);
+            }
+            if (!in_array($e->getCode(), [401, 405, 429], true)) { $this->auditFailure($method, 'rejected', $e->errorCode); }
             return $this->response(Contract::error($e), $e->getCode(), $headers);
         } catch (\Throwable $e) {
-            error_log(__METHOD__ . ': API v2 operation failed (' . get_class($e) . ').');
-            return $this->response(Contract::error(new Problem('unavailable', 'The API is temporarily unavailable.', 503)), 503);
+            $reference = $this->failureReference(get_class($e));
+            $this->auditFailure($method, 'error', 'ref:' . $reference);
+            return $this->response(Contract::error(new Problem('unavailable', 'The API is temporarily unavailable. Reference: ' . $reference . '.', 503)), 503);
+        }
+    }
+
+    /** Server log line with a short reference the client also receives. No message, SQL or payload. */
+    private function failureReference(string $what): string
+    {
+        $reference = bin2hex(random_bytes(4));
+        error_log(__CLASS__ . ': API v2 operation failed (' . $what . '), reference ' . $reference . '.');
+        return $reference;
+    }
+
+    /**
+     * A rejected or failed write of an authenticated integration goes to cms_api_audit: action, outcome
+     * and an error code or reference. Never the request body and never an IP address. Best effort:
+     * a broken audit store must not change the answer.
+     */
+    private function auditFailure(string $method, string $outcome, string $detail): void
+    {
+        if (null === $this->context || 'GET' === $method) { return; }
+        try {
+            $this->getModel()->audit($this->context['integration_id'], $this->context['central_actor'], $this->context['action'], $outcome, null, $detail);
+        } catch (\Throwable $e) {
+            error_log(__CLASS__ . ': failure audit was not stored (' . get_class($e) . ').');
         }
     }
 
@@ -166,7 +246,27 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
         $resources['discovery'] = ['read' => true, 'write' => false];
         $resources['preview'] = ['read' => true, 'write' => false];
         $resources['publish'] = ['read' => false, 'write' => true];
-        return ['api_version' => '2.0', 'capabilities' => $resources, 'box_types' => $this->getContentModel()->boxTypes(), 'authentication' => ['type' => 'integration_bearer', 'https_required' => true], 'pagination' => ['type' => 'page', 'default_per_page' => 25, 'max_per_page' => 100]];
+        $resources['audit'] = ['read' => true, 'write' => false];
+        // Discovery performs no database work, so the account state is not probed here: a site without migration 4.10.0/009 answers 409 to disabling.
+        $resources['users'] = ['read' => true, 'write' => true];
+        $resources['cache'] = ['read' => false, 'write' => true];
+        $resources['config'] = ['read' => true, 'write' => false];
+        $analytics = \Wbengine\Config::getAnalyticsSettings();
+        // retention_days: how far back the overview answers, so a client offers only periods the site keeps.
+        $resources['analytics'] = ['read' => $analytics['enabled'], 'write' => false, 'retention_days' => $analytics['retentionDays']];
+        return ['api_version' => '2.0', 'capabilities' => $resources, 'box_types' => $this->getContentModel()->boxTypes(), 'i18n' => ['default' => \Wbengine\I18n::translator()->getDefaultLocale(), 'locales' => array_values(\Wbengine\I18n::locales())], 'authentication' => ['type' => 'integration_bearer', 'https_required' => true], 'pagination' => ['type' => 'page', 'default_per_page' => 25, 'max_per_page' => 100], 'search' => ['resources' => ['pages', 'boxes', 'articles'], 'max_length' => 100]];
+    }
+
+    /** The effective settings for the central Admin: read-only, every secret-like value replaced, no database details. */
+    private function effectiveConfig(): array
+    {
+        $settings = \Wbengine\Audit\ChangeLog::redact(\Wbengine\Config::$config);
+        unset($settings['dbAdapterDefinition']);
+        $mark = static function ($value) use (&$mark) {
+            if (is_array($value)) { return array_map($mark, $value); }
+            return \Wbengine\Audit\ChangeLog::REDACTED === $value ? 'set' : $value;
+        };
+        return ['settings' => $mark($settings)];
     }
 
     private function authorize(array $scopes, string $action, string $authorization, bool $secure, ?string $centralActor, ?string $clientIp): array
@@ -179,17 +279,23 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
         }
         $rateKey = 'ip:' . ($clientIp ?? Http::getClientIp());
         if ($this->limiter->retryAfter($rateKey, 10, 300) > 0) { throw new Problem('rate_limited', 'Too many authentication failures. Try again later.', 429); }
-        $identity = preg_match('/^Bearer ([^\s]+)$/Di', $authorization, $matches) ? $this->getModel()->authenticate($matches[1]) : null;
+        $identity = preg_match('/^Bearer ([^\s]+)$/Di', $authorization, $matches) ? $this->getModel()->authenticate($matches[1], $clientIp ?? Http::getClientIp()) : null;
         if (!$identity) {
             $this->limiter->hit($rateKey, 300);
             $this->getModel()->audit(null, $centralActor, $action, 'unauthorized');
             throw new Problem('unauthorized', 'Invalid integration credentials.', 401);
+        }
+        if (!empty($identity['ip_denied'])) {
+            $this->limiter->hit($rateKey, 300);
+            $this->getModel()->audit($identity['integration_id'], $centralActor, $action, 'forbidden', null, 'ip_not_allowed');
+            throw new Problem('ip_not_allowed', 'The integration key may not be used from this address.', 403);
         }
         if (array_diff($scopes, $identity['scopes'])) {
             $this->limiter->hit($rateKey, 300);
             $this->getModel()->audit($identity['integration_id'], $centralActor, $action, 'forbidden');
             throw new Problem('forbidden', 'The integration does not have the required scope.', 403);
         }
+        $this->context = ['integration_id' => $identity['integration_id'], 'central_actor' => $centralActor, 'action' => $action];
         return $identity;
     }
 

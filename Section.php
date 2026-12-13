@@ -29,6 +29,9 @@ use Wbengine\Section\Exception\SectionException;
 
 class Section implements ComponentParentInterface
 {
+    /** Boxes bundled with the framework that a box row may name without an application class (module, lowercase). */
+    private const BUNDLED_BOXES = ['integrations' => \Wbengine\Box\Integrations::class];
+
 
     /**
      * Model instance
@@ -98,11 +101,24 @@ class Section implements ComponentParentInterface
     private function _getBoxes($callable)
     {
         try {
+            $parent = $this->getSite()->getParent();
+            // Unknown device (a parent without detection): do not filter.
+            $device = method_exists($parent, 'getDeviceType') ? (int) $parent->getDeviceType() : 0;
             foreach ($this->getModel()->getBoxes($this) as $b) {
+                // The cached rows are device independent: the filter runs here, and the page cache key varies by device.
+                if ($device > 0 && !Model::visibleOnDevice($b, $device)) { continue; }
                 $this->_createMethodName($b['method'], $this->_getModuleBox($b), function ($box, $method) {
                     if ($box instanceof Box\WbengineBoxAbstract) {
                         if (method_exists($box, $method)) {
-                            $this->_content .= $box->$method();
+                            $output = $box->$method();
+                            $this->_content .= $output;
+                            $rendered = is_scalar($output) ? (string) $output : (is_object($output) && method_exists($output, '__toString') ? (string) $output : '');
+                            if ('' !== trim($rendered)) {
+                                $app = $this->getSite()->getParent();
+                                if (method_exists($app, 'getAnalyticsTracker')) {
+                                    $app->getAnalyticsTracker()->record($this->getSite()->getSiteId(), 'box', (int) $box->id);
+                                }
+                            }
                         } else {
                             Throw New SectionException(
                                 sprintf('%s->%s : The method name "%s::%s()" not found.'
@@ -146,6 +162,11 @@ class Section implements ComponentParentInterface
     private function _getModuleBox(array $box)
     {
         $className = $this->_buildNamespace($this->getParentNameSpace(), $this->getKey(), $box['module']);
+        // A box shipped with the framework needs no class in the application: the box row alone is enough.
+        // Only this fixed list is ever resolved to a framework class, never a name taken from the row.
+        if (!class_exists($className, true) && isset(self::BUNDLED_BOXES[strtolower((string) $box['module'])])) {
+            $className = self::BUNDLED_BOXES[strtolower((string) $box['module'])];
+        }
 
         if (class_exists($className, true)) {
             $this->_module = new $className($box, $this);

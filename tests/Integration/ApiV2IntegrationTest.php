@@ -14,6 +14,7 @@ class ApiV2IntegrationTest extends TestCase
 {
     protected function setUp(): void
     {
+        \Wbengine\User\AccountState::reset();
         try {
             Db::query('SELECT 1');
         } catch (\Throwable $e) {
@@ -30,6 +31,8 @@ class ApiV2IntegrationTest extends TestCase
                 Db::query($statement);
             }
         }
+        // migrations/4.0.0/007, applied directly: information_schema does not list temporary tables.
+        Db::query('ALTER TABLE cms_api_integrations ADD COLUMN last_used_at BIGINT UNSIGNED NULL DEFAULT NULL');
     }
 
     protected function tearDown(): void

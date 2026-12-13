@@ -5,15 +5,22 @@ WBengine is a small object oriented PHP framework for database driven websites a
 ```
 Application
   Site                 one row of cms_sites, chosen by the URL
-    Section            header, central, api ... (cms_sections)
+    Section            header, central, right ... (cms_sections)
       Box              one unit of content (cms_boxes): a PHP class + method
         static box     a template, rendered as is
         dynamic box    data from the database through a Model, then a template
 ```
 
-The framework is built with performance in mind: no ORM, no reflection-heavy container, one lazily created connection, compiled templates, and a built in debug bar that shows what a request really cost. A JWT REST API is included as the base for an administration backend.
+The framework is built with performance in mind: no ORM, no reflection-heavy container, one lazily created connection, compiled templates, and a built in debug bar that shows what a request really cost. A scoped, audited HTTP API (API v2) lets a central administration application manage a site server to server.
 
-A ready to run example application lives in the companion project `wbengine-skeleton-app`.
+A ready to run example application lives in the companion project [`wbengine-skeleton-app`](https://github.com/rrsoftcz/wbengine-skeleton-app).
+
+**See it running: [www.wbengine.org](https://www.wbengine.org).** That site is the skeleton application itself, so every page you read is built with the feature it describes.
+
+* [Documentation](https://www.wbengine.org/docs/) of every part of the framework, in English and Czech.
+* [Blog](https://www.wbengine.org/blog/) and [changelog](https://www.wbengine.org/changelog/) with every release.
+* [Performance](https://www.wbengine.org/docs/performance/): how long the core needs to assemble a page, and how that was measured.
+* [`wbengine-admin`](https://github.com/rrsoftcz/wbengine-admin): the optional central administration, a separate application that manages several sites through API v2.
 
 ## Contents
 
@@ -25,13 +32,14 @@ A ready to run example application lives in the companion project `wbengine-skel
 6. [Template engine](#template-engine)
 7. [Internationalisation](#internationalisation)
 8. [Database layer](#database-layer)
-9. [Routing and the REST API](#routing-and-the-rest-api)
+9. [Routing and the API](#routing-and-the-api)
 10. [Authentication, sessions and users](#authentication-sessions-and-users)
 11. [Configuration reference](#configuration-reference)
 12. [Debug tooling](#debug-tooling)
-13. [Performance notes and roadmap](#performance-notes-and-roadmap)
+13. [Performance notes](#performance-notes)
 14. [Security notes](#security-notes)
-15. [Upgrading from 3.0](#upgrading-from-30)
+15. [Command line tools](#command-line-tools)
+16. [Upgrading](#upgrading)
 
 ## Requirements
 
@@ -39,7 +47,7 @@ A ready to run example application lives in the companion project `wbengine-skel
 * Extensions: `mysqli`, `json`, `mbstring`
 * MySQL 8 or MariaDB 10.6+ (box selection uses `JSON_SEARCH`). Tested on MySQL 8.4, MariaDB 10.11 and MariaDB 11.4.
 * A web server that sends every request that is not a file to `index.php`: Apache with `mod_rewrite` or Nginx with PHP-FPM (both tested, the skeleton has the configuration for each)
-* Runtime Composer package: `firebase/php-jwt` 7. Templates and Markdown use built-in engines; Smarty compatibility and offline Texy migration are optional separate packages.
+* No runtime Composer packages. Templates and Markdown use built-in engines; Smarty compatibility and offline Texy migration are optional separate packages.
 
 PHP has no long term support releases. 8.4 receives security fixes until the end of 2028 and 8.3 until the end of 2027, which is why 8.3 is the minimum.
 
@@ -49,7 +57,7 @@ PHP has no long term support releases. 8.4 receives security fixes until the end
 composer require wbengine/wbengine
 ```
 
-The framework is a library: your application provides the entry point, templates, box classes and configuration. The quickest way to see it working is the skeleton application, which has a Docker setup and demo data.
+The framework is a library: your application provides the entry point, templates, box classes and configuration. The quickest way to see it working is the [skeleton application](https://github.com/rrsoftcz/wbengine-skeleton-app), which has a Docker setup and demo data and runs live at [www.wbengine.org](https://www.wbengine.org).
 
 A complete entry point (`public/index.php`) is short:
 
@@ -108,7 +116,7 @@ Relevant `cms_boxes` columns:
 
 * a static box renders a template only (`StaticBoxes::About` in the skeleton);
 * a dynamic box asks a Model for data and passes it to a template (`Blog::LocalStoryBox`);
-* framework bundled boxes ship their own template and logic: `Wbengine\Box\Article` (an article from `cms_articles`, with explicit Markdown or preserved legacy HTML) and `Wbengine\Box\Auth` (the login form with CSRF token and optional reCAPTCHA).
+* framework bundled boxes ship their own template and logic: `Wbengine\Box\Article` (an article from `cms_articles`, with explicit Markdown or preserved legacy HTML) `Wbengine\Box\Auth` (the login form with CSRF token and optional reCAPTCHA) and `Wbengine\Box\Integrations` (the screen where an administrator issues, rotates and revokes API v2 integration keys, see below).
 
 **Supporting classes**
 
@@ -119,7 +127,7 @@ Relevant `cms_boxes` columns:
 | `Router`, `Router\Route` | method and path matching with `{param}` placeholders |
 | `Url` | the parsed request URL |
 | `Session`, `User`, `User\Password` | database backed session, the current user, password hashing |
-| `Auth`, `Api\*` | JWT creation and the REST API modules |
+| `Api` | API v2 (`Api/V2`): integration keys, scopes, content, users, audit |
 | `Renderer` | native compiled templates (`NativeRenderer`); optional Smarty compatibility |
 | `Vars`, `Registry` | template variable bag, key value store |
 | `Debug`, `Error\Handler` | debug bar, error to exception conversion |
@@ -142,7 +150,7 @@ $App->run()
   Renderer::dispatch()         at most one layout per Application instance
 ```
 
-In 4.0 the constructor performs no CMS queries or box execution, does not serve a
+The constructor performs no CMS queries or box execution, does not serve a
 page-cache HIT, and does not exit for a canonical-language redirect. I18n still
 normalizes the request early so route patterns see the path without a locale prefix.
 Redirects are emitted by `run()` after custom routes have had a chance to respond.
@@ -172,6 +180,10 @@ explicit. Use one Application instance per request. Clear existing page caches o
 deployment so old entries cannot retain policies from the previous lifecycle.
 
 A typical anonymous page costs roughly eight to ten queries: the site, the sections, the menu, one box query per section, and the session. See the performance notes for how to cut that.
+
+### The version of the framework
+
+The layout variable `wbengine_version` holds the running version, for example `6.7.0`, for a header or footer: `{$wbengine_version}`. It comes from Composer and is `dev` when the framework is not an installed release (a checkout or a branch), never a made-up number. `Wbengine\Version::current()` returns the same value in PHP.
 
 ## Writing boxes
 
@@ -287,7 +299,7 @@ timestamps. Production `compileCheck: false` skips this per-render checksum.
 
 ### Moving from Smarty
 
-In 4.0 the temporary Smarty adapter also escapes by default. Legacy layouts must
+The temporary Smarty adapter also escapes by default. Legacy layouts must
 mark trusted section HTML, such as `{$header|raw}`, `{$central|raw}` and
 `{$debug|raw}`, explicitly. Ordinary database values remain escaped. A temporary
 `autoEscape: false` setting is available while migrating those templates.
@@ -395,6 +407,25 @@ Search engines and Lighthouse require `hreflang` URLs to be absolute. The layout
 
 Set `i18n.baseUrl` in production. Without it the address comes from the `Host` header, which a client controls: it is accepted only when it looks like a host name, and the page cache then keeps one copy per host, so a forged `Host` cannot put its address into the page other visitors get. With `baseUrl` there is one copy and the header is ignored. If neither is known (no `Host`, as on the command line), `hreflangs` is empty. `I18n::origin()` and `I18n::hreflangs($path)` are the PHP side.
 
+### robots.txt and sitemap.xml
+
+`Wbengine\Seo\Crawlers::register($app)` adds `/robots.txt` and `/sitemap.xml`. It is opt-in: call it before `run()`, an application that does not call it changes nothing. Both are generated for each request, are not stored in the page cache and are not counted as page views.
+
+```php
+\Wbengine\Seo\Crawlers::register($App);
+$App->run();
+```
+
+The sitemap lists the pages a visitor can open by their link: visible, public (`acl` 0) and without a hidden article, the same conditions that load a page. A page is listed once per language, with `xhtml:link` alternates and `x-default`, in agreement with the `hreflang` links. The default language is always listed, another language only when the page has a translation. Only the link of a page is listed. A page that is not strict is a dynamic box that receives the rest of the address as parameters, and the framework cannot know which parameter addresses the box accepts. `lastmod` is the date of the newest published article of the page and is left out for a page without an article. `changefreq` and `priority` are never written. The sitemap needs the public address (`i18n.baseUrl` or the request host) and answers 404 without it; it lists up to 50,000 addresses.
+
+`robots.txt` allows everything, lists the paths of `seo.disallow` and names the sitemap. Settings under `seo`:
+
+| Key | Meaning |
+|-----|---------|
+| `allowIndexing` | `false` closes the whole site (`Disallow: /`, no sitemap), for a staging copy. Default `true` |
+| `disallow` | list of paths for `robots.txt`, each starting with `/` |
+| `sitemapExclude` | list of page links to leave out of the sitemap, each starting with `/`, for example `["/login/"]` |
+
 ### Catalogs
 
 One PHP file per locale in `src/Locale/` (`en.php`, `cs.php`, `pt_BR.php`). PHP arrays are compiled by opcache, so there is nothing to parse per request:
@@ -499,7 +530,7 @@ Rules:
 
 Set the connection `charset` in the configuration. Use `utf8mb4` for new databases (`utf8` is the three byte variant and rejects emoji).
 
-### Reading request data in 4.0
+### Reading request data
 
 `Http::Post($name)` and `Http::Get($name)` return the corresponding PHP-parsed value
 unchanged, including nested arrays. Omit the name to read the whole POST or GET map.
@@ -534,7 +565,7 @@ request map directly to a database write. Render ordinary text with `{$title}`
 it came through a request helper. Keep password bytes unchanged; apply the intended
 password policy without HTML encoding or slash manipulation.
 
-**Migration:** `Http::secureClean()` has been removed in major version 4.0. Replace
+**Migration:** `Http::secureClean()` has been removed. Replace
 calls with the appropriate input accessor and field validation, and escape at the
 output context. Audit direct `echo` calls, custom renderers and templates using
 `autoEscape: false`; those no longer receive pre-escaped input. Previously stored
@@ -572,7 +603,7 @@ The helper does not enforce a media type; controller-specific requirements, incl
 the cookie API JSON/custom-header contract below, still apply. Repeated calls read
 and parse the body independently; no request body is retained in a static cache.
 
-### CSRF protection in 4.0
+### CSRF protection
 
 The session owns a lazy `Wbengine\Session\Csrf` service, available as
 `$app->getCsrf()` or `$session->getCsrf()`. Use it explicitly in every custom form
@@ -614,7 +645,7 @@ Tokens are bound to the session and purpose. They remain stable across forms and
 tabs, and verifying a request does not create a secret. A single random session
 secret derives purpose tokens with HMAC-SHA256. Session expiry, logout and session-ID
 regeneration invalidate them; fetch fresh forms after logging in. `reset()` explicitly
-invalidates all purposes. Existing per-render login tokens are not accepted in 4.0.
+invalidates all purposes. Per-render login tokens are not accepted.
 
 Issuing or verifying a token marks the response `Cache-Control: private, no-store`
 and bypasses page cache and all native fragment scopes for the rest of the request.
@@ -632,30 +663,11 @@ and a token for `auth.logout` to `/login/`. POST `?a=logout` is also supported. 
 wrong-purpose or foreign-session tokens return 403. Both renderers use the existing
 escaped `token` field.
 
-Cookie API operations (`login`, refresh and device logout) use a separate stateless
-boundary: send **POST**, `Content-Type: application/json` and `X-WBengine-CSRF: 1`.
-This constant header is not a secret; it forces a browser CORS preflight for
-cross-origin requests. Simple form/text requests are rejected before authentication,
-refresh rotation, cookie changes or session creation. Wrong methods return 405,
-wrong content types 415, and a missing/invalid header 403. The default CORS allowed
-headers include this marker. Allow credentialed CORS only for origins you trust;
-never reflect arbitrary origins. SameSite remains an additional protection.
+The API (v2) is not browser based: it is called server to server with a bearer
+integration key, sets no cookies and starts no session, so it has no CSRF surface.
+Browser logins use the form of `Box\Auth` and its CSRF token described above.
 
-```javascript
-fetch('/api/auth/jwt/revalidate', {
-    method: 'POST',
-    credentials: 'include',
-    headers: {'Content-Type': 'application/json', 'X-WBengine-CSRF': '1'},
-    body: '{}'
-});
-```
-
-Bearer-authorized API mutations retain their token/role checks and do not start a
-session for CSRF. The refresh endpoint remains independent of PHP sessions. Existing
-API clients must add the JSON/custom-header contract when upgrading to 4.0.
-The approach follows the [OWASP CSRF guidance](https://cheatsheetseries.owasp.org/cheatsheets/Cross-Site_Request_Forgery_Prevention_Cheat_Sheet.html).
-
-### Trusted reverse proxies in 4.0
+### Trusted reverse proxies
 
 Forwarded metadata is disabled by default. `Utils::getUserIp()` and
 `Http::getClientIp()` return the validated connection peer, or an empty string
@@ -694,8 +706,8 @@ Comma-separated values are ignored. Without a valid trusted value, secure detect
 uses only the local PHP `HTTPS` value `on` or `1`. A trusted `http` overrides backend
 TLS because the browser's original connection determines the cookie transport.
 
-Session cookies, the locale preference cookie, absolute locale links and API
-refresh-cookie issuance/deletion use this shared detection.
+Session cookies, the locale preference cookie and absolute locale links
+use this shared detection.
 Their HttpOnly and SameSite policies remain in effect. The explicit API
 `setCookieIsSecured()` override remains available. A change in resolved IP may
 invalidate existing sessions and change rate-limit keys during rollout.
@@ -711,7 +723,7 @@ when configuration changes.
 The trust-chain rules follow the [MDN X-Forwarded-For guidance](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-For);
 the single-value scheme contract follows [X-Forwarded-Proto](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/X-Forwarded-Proto).
 
-## Routing and the REST API
+## Routing and the API
 
 Application routes are deferred until `run()` and execute before shared cache or
 CMS handling. `get($path, $callable)` is a GET shortcut;
@@ -754,88 +766,73 @@ Router::post('/api/things', fn () => /* ... */ null);
 
 `{name}` matches letters, digits, underscore and dash.
 
-The REST API lives under `/api/`. Existing API boxes still work and now run during
-CMS handling rather than construction. To avoid the CMS lookup for API requests,
-move the existing API bootstrap into application setup before `run()` (after the
-constructor has normalized i18n), for example:
+### API v2
 
-```php
-$path = (string) parse_url(\Wbengine\Application\Env\Http::Uri(), PHP_URL_PATH);
-if ($path === '/api' || str_starts_with($path, '/api/')) {
-    $api = new \Wbengine\Api();
-    $api->Initialize();
-    $api->end();
-}
-$App->run();
-```
+The API lives under `/api/v2` and is the only API: server to server, authenticated by integration keys with scopes. Enable it with `"apiV2": {"enabled": true}`; the application dispatches it before CMS handling, so no box or bootstrap code is needed. It needs HTTPS (behind a proxy, list the proxy in `http.trustedProxies`), sets no cookies and has no browser CORS. There is no login through the API: users sign in on the web with `Box\Auth`. A new capability is a new resource and scope of API v2, not a new API version.
 
-The API keeps its existing controllers, namespaces, authentication and terminating
-responses. A project may also invoke it from a suitable deferred Application route.
-The compatible box-based form remains:
+| Path | Purpose | Scope |
+|------|---------|-------|
+| `GET /api/v2`, `/api/v2/capabilities` | public discovery: version, capability flags, languages, box types | none |
+| `GET /api/v2/identity` | the calling key: id, name, scopes | `discovery:read` |
+| `articles`, `pages`, `menu`, `sections`, `boxes` | list, read, create, update, delete, change history and restore; articles also drafts, revisions, publish and preview | `<resource>:read`, `<resource>:write`, `preview:read`, `publish:write` |
+| `translations/{site\|menu\|article}/{id}/{locale}` | read, save and delete a translation | `translations:read`, `translations:write` |
+| `images`, `media/{id}` | upload, list and delete images (when an image directory is set); public media | `images:read`, `images:write` |
+| `users`, `users/{id}`, `users/{id}/password-reset` | list, create, change role, disable, one-time password link (never a password in or out) | `users:read`, `users:write` |
+| `POST cache/flush` | drop cached data and pages | `cache:write` |
+| `GET config` | effective settings, read only, secrets shown as set or unset | `config:read` |
+| `articles/{id}/hide`, `articles/{id}/unhide` | hide a published article (its page answers 404 and its menu item disappears) or show it again | `articles:write`, `publish:write` |
+| `GET changes` | the change feed and rejected writes | `audit:read` |
+| `GET analytics/overview` | traffic overview (optional) | `analytics:read` |
 
-```php
-class Restapi extends WbengineBoxAbstract
-{
-    public function Restapi()
-    {
-        $api = new \Wbengine\Api();
-        $api->Initialize();
-        $api->end();
-    }
-}
-```
+Keys are hashed on the website. A logged in local `ADMIN` issues, lists, revokes and rotates them on the "Integrations" screen (`Wbengine\Box\Integrations`); the raw key is shown once. The screen and its template ship with the framework. The box needs no class in the application: a `cms_boxes` row with module `integrations` and method `integrations` on a page with `acl = 1` is enough. `vendor/bin/wbengine.php integrations:install --config=src/Config/Settings.json` previews, and with `--apply` creates, the section, the page (`/integrations/`) and the box record (nothing existing is changed) and lists what still blocks issuing keys. Every change is a POST with a CSRF token and a fresh password confirmation.
 
-Modules included in 3.1:
+When issuing a key the administrator sets one row per permission group to None, Read or Write: Content (articles, pages, menu, translations, previews), Publishing (write only), Structure (sections and boxes), Images, Site administration (read: users and settings without secrets; write: change users, flush the cache), History (the change log, read only) and Analytics (read only, when usable). The row changes its color with the choice: red for none, blue for read, green for write. The default is every group at its highest level, which is 22 scopes. `discovery:read` is always granted, a write level includes the read level, and a key needs at least one group. The Analytics row adds `analytics:read` (23 in total) so a central administration can show the traffic overview; it is enabled only when `analytics.enabled` is `true` and the analytics migration is applied (a form field `analytics=1` is still accepted). The server accepts only the known groups and levels (`Box\Integrations::GROUPS`), never a list of scopes from the client. A key cannot be changed afterwards (except its allowed addresses): issue a new one and replace the old one. Optionally the key is bound to IP addresses or CIDR ranges (`allowed_ips`, up to 20): a call from another address is answered `403 ip_not_allowed`, and the key card shows the address of the last successful call with a field to restrict the key to it. The address is read with the trusted proxy settings (`http.trustedProxies`), so set them correctly behind a reverse proxy. Needs migration `6.1.0/011-integration-ip-restriction.sql`; without it keys work as before, unrestricted. Every write is recorded in the change log with the key and the actor the central administration names. See [API v2 contracts, schema upgrade and audit/transaction rules](ref-api-v2.md).
 
-| Method and path | Purpose | Auth |
-|-----------------|---------|------|
-| `POST /api/auth/login` | exchange e-mail and password for a JWT | no |
-| `POST /api/auth/jwt/revalidate` | exchange the refresh cookie for a new access token (rotates the refresh token) | refresh cookie |
-| `POST /api/auth/logout` | revoke this device's refresh token and clear the cookie | cookie |
-| `POST /api/auth/logout/all` | revoke the refresh tokens of every device | token |
-| `POST /api/cache/flush` | drop the cached data and pages (after editing the database directly) | admin |
-| `GET /api/translations/{kind}/{id}` | translations of a site, menu item or article | editor |
-| `PUT /api/translations/{kind}/{id}/{locale}` | create or change a translation | editor |
-| `DELETE /api/translations/{kind}/{id}/{locale}` | remove a translation | editor |
-| `POST /api/auth/jwt/identify` | check that a bearer token belongs to the `user_id` in the body | token |
-| `GET /api/users` | list users (never returns the password hash) | admin |
-| `GET /api/users/{id}` | read a user | admin, or the user themselves |
-| `POST /api/users/create` | create a user (e-mail, password, optional profile fields and role) | admin |
-| `PATCH /api/users/patch/{id}` | update profile fields or password; `role` only by an admin | admin, or the user themselves (not the role) |
-| `DELETE /api/users/{id}` | delete a user (not yourself, not the last admin) | admin |
-| `GET/POST /api/sections`, `GET/PUT/DELETE /api/sections/{id}` | sections CRUD | admin |
+Database updates for the API, applied by the operator and never by a web request (`vendor/bin/wbengine.php migration:status` and `doctor` report what is missing):
 
-Conventions:
+| Migration | Adds |
+|-----------|------|
+| `4.0.0/002-api-v2-integrations.sql` | integration keys and audit tables |
+| `4.0.0/005-api-content.sql` | content API columns, drafts, revisions, change log |
+| `4.0.0/006-analytics.sql` | analytics tables (only for analytics) |
+| `4.0.0/007-api-integration-last-used.sql` | last use of a key |
+| `4.8.0/008-change-log-source.sql` | source and actor columns of the change log |
+| `4.10.0/009-remote-users.sql` | disabling accounts and one-time password links |
+| `5.0.0/010-drop-refresh-tokens.sql` | removes the unused refresh token table |
+| `6.1.0/011-integration-ip-restriction.sql` | allowed addresses and last used address of a key |
+| `6.2.0/012-article-hidden.sql` | the `hidden` flag of articles and an index on `cms_articles.site_id` |
+| `6.7.0/013-analytics-locale.sql` | the language of a view in the analytics tables (only for analytics) |
 
-* Send `Authorization: Bearer <token>`. A missing, malformed, expired or wrongly signed token returns `401`. A valid token without the required role returns `403`.
-* Roles are `user`, `editor` and `admin` (`cms_users.role`, class `Wbengine\User\Role`). The role is read from the database on every privileged call, so demoting or deleting a user takes effect immediately, not when their token expires. The token carries the role only so a client can show or hide controls.
-* To protect your own action: `$this->isAuthenticated(function ($payload, $actor) { ... }, Role::EDITOR);`
-* Writes accept only whitelisted fields. Unknown fields (for example `user_type`) are rejected with `400`, so a client cannot raise its own privileges.
-* Success bodies are the plain data, errors are `{"success": false, "error": <code>, "message": "..."}`. Creates return `201` for sections.
-* CORS: `Access-Control-Allow-Origin` defaults to `*`. Use `Api::setSingleOrigin()` and `Api::allowHeader('Authorization')` for a browser based admin application, and `Api::setHeaderAllowOredentials(true)` only together with a single explicit origin.
+First-party aggregate analytics is opt-in. Before enabling it, apply
+[`migrations/4.0.0/006-analytics.sql`](migrations/4.0.0/006-analytics.sql),
+then set `analytics.enabled` to `true` in `Settings.json`. The default retention is
+62 calendar days; set `analytics.timezone` to an IANA timezone when daily boundaries
+should follow the website's local time. The first accepted public view stores the
+measurement start date. Overview periods beginning earlier are marked incomplete,
+so unmeasured days are not presented as confirmed zero views. `analytics:read` exposes the read-only
+`/api/v2/analytics/overview` endpoint to the private administration. The tables store
+daily counts and lifetime page/box totals; lifetime article counts remain in
+`cms_articles.views`. No visitor identifiers or individual request rows are stored.
+Run `vendor/bin/wbengine.php analytics:prune --config=/site/src/Config/Settings.json`
+regularly to remove at most 1000 expired daily rows per invocation. Lifetime totals
+are not pruned. Discovery (`GET /api/v2`) reports the retention as
+`capabilities.analytics.retention_days`, so a client offers only periods the site keeps.
 
-Deployment notes for cookie based refresh (unchanged from earlier versions):
+Every anonymous `GET` of a public HTML page is a view, whoever sends it. A health check
+or an uptime monitor that loads a page with `GET` every 30 seconds adds 2,880 views a
+day: let it send `HEAD` (the whole application still runs and the status is checked,
+but nothing is counted) or request a static file such as `/favicon.ico`.
 
-* If cross-domain authentication must work, deploy the API website on the same hostname as the client's API calls.
-* Both the client and the API server must run on HTTPS only, with a trusted certificate.
+### MCP server
 
-To add a module, extend `Wbengine\Api\WbengineRestapiAbstract`, wrap each action in `$this->isAuthenticated(fn () => ...)`, and add a `Routes` class next to it. Look at `Api/Section.php` and `Api/Section/Routes.php` as the smallest example.
-
-The versioned server-to-server API foundation is available at `/api/v2` and
-`/api/v2/capabilities`, with HTTPS scoped integration identity at `/api/v2/identity`.
-Keys are hashed on the website and provisioned/revoked only through trusted local
-model APIs in this phase. Discovery accurately reports unavailable content CRUD.
-See [API v2 contracts, schema upgrade and audit/transaction rules](ref-api-v2.md).
-V1 remains supported; V2 intentionally has no browser CORS and rejects OPTIONS.
+An MCP (Model Context Protocol) server lets an AI client such as Claude write, preview, publish and hide the articles of one site, manage its pages, menu, boxes and images, and explain to a non-technical editor how the site works. It is a client of API v2 over HTTPS, so the permissions, address restriction and change log of the integration key apply unchanged. It never opens the database. Issue a key on the Integrations page with the preset "Editor with structure and statistics" (or "Agent for content", "Agent, drafts only"), copy the client configuration the page shows once, and run the server with `php wbengine-mcp.phar` (a release asset with a checksum) or `vendor/bin/wbengine-mcp.php`. Configuration is read from `WBENGINE_MCP_URL`, `WBENGINE_MCP_KEY`, `WBENGINE_MCP_MODE` (`full` or `draft`), `WBENGINE_MCP_ACTOR` and `WBENGINE_MCP_ALLOW_INSECURE`. The tools, their inputs, the safety rules and client examples are in [`ref-mcp.md`](ref-mcp.md).
 
 ## Authentication, sessions and users
 
-* **Passwords** are stored with `password_hash()`. Legacy unsalted MD5 hashes still work and are upgraded to a modern hash on the user's next successful login, provided `cms_users.password` is at least 60 characters wide (`varchar(255)` is recommended). If the column is still narrow the legacy hash is kept and a notice is written to the error log, so a narrow column can never lock a user out.
+* **Passwords** are stored with `password_hash()`. Legacy unsalted MD5 hashes still work and are upgraded to a modern hash on the user's next successful login, provided `cms_users.password` is at least 60 characters wide (`varchar(255)` is recommended). If the column is still narrow the legacy hash is kept and a notice is written to the error log, so a narrow column can never lock a user out. Accounts can be created and passwords reset without the web or API from the command line, see [Creating and managing users from the CLI](#creating-and-managing-users-from-the-cli).
 * **Web login** (`Box\Auth`) uses a CSRF token, a failed attempt counter and reCAPTCHA after repeated failures. The password is read untouched from the request (`Http::PostRaw`), so special characters work.
-* **Login rate limiting** covers the web form, the AJAX login and the API login. Within 15 minutes a client may fail 5 times for one account, 20 times over all accounts, and an account may fail 25 times from all addresses together; after that the answer is `429` with `Retry-After` (an error message on the web form). The strict limit is per IP and account pair, so an attacker cannot lock the real owner out from another address. A successful login clears the pair and account counters, not the IP counter. Counters are files in the temp directory (set `rateLimit.login.dir` to a shared directory with several servers). Behind a reverse proxy or load balancer the limiter sees the proxy's address unless the web server restores the real client IP (`mod_remoteip`, `real_ip_header`), otherwise all clients share one IP counter.
+* **Login rate limiting** covers the web form and the AJAX login. Within 15 minutes a client may fail 5 times for one account, 20 times over all accounts, and an account may fail 25 times from all addresses together; after that the answer is `429` with `Retry-After` (an error message on the web form). The strict limit is per IP and account pair, so an attacker cannot lock the real owner out from another address. A successful login clears the pair and account counters, not the IP counter. Counters are files in the temp directory (set `rateLimit.login.dir` to a shared directory with several servers). Behind a reverse proxy or load balancer the limiter sees the proxy's address unless the web server restores the real client IP (`mod_remoteip`, `real_ip_header`), otherwise all clients share one IP counter.
 * **Sessions** are stored in `cms_sessions`, bound to the client IP and a hash of the user agent. The session cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS), strict mode is on, and the session id is regenerated on login to prevent fixation. Stored session data is unserialized with `allowed_classes` limited to `stdClass`.
-* **Refresh tokens** keep a client logged in without a long lived access token. Login returns a short lived access token (15 minutes by default) and sets the `refresh_token` cookie (`HttpOnly`, `SameSite=Strict`, scoped to `/api/auth/`, `Secure` over HTTPS, 7 days by default; `Api::setJwtTokenExpiration()`, `setCookieExpiration()`, `setCookieDomain()`, `setCookieSameSite()` change this). The cookie holds an opaque random token and the database stores only its SHA-256 hash (table `cms_refresh_tokens`). Each `POST /api/auth/jwt/revalidate` returns a new access token and replaces the cookie with a new token; the old one works no more. If an old token is presented again after a 10 second grace period it was copied, so the whole token family is revoked and both the thief and the owner must log in again. Logout revokes the device, `POST /api/auth/logout/all` every device, and a password change or deleting a user revokes all their tokens. A login also ends 30 days after it started however often the refresh token is used (`Api::setRefreshAbsoluteLifetime()`). An already issued access token stays valid until it expires, which is why it is short lived. Refresh is cookie based, so the API must be on the same site as the client (see the deployment notes above).
-* **JWT** uses HS256 with two secrets (access and refresh). The secrets are read from the configuration or the environment and are never stored in the source. Authentication fails closed if a secret is missing or shorter than 32 characters.
 * Access control for pages is the `acl` column of `cms_sites`: a value of `1` or more requires a logged in user.
 
 For long exports or parallel AJAX requests, finish authentication, session writes
@@ -881,6 +878,57 @@ close. This measures lock wait in that scenario, not end-to-end website throughp
 The integration suite also proves serialization, preservation of both writers'
 changes and absence of logout resurrection after an older closed worker exits.
 
+### Creating and managing users from the CLI
+
+The console tool creates, lists, re-passwords and deletes users directly in the database configured by `--config`. It is the way to get the first administrator, to reset a forgotten password when nobody can log in, and to remove demo accounts. It needs only the database, not a running web server or an API token. Composer installs the tool as `vendor/bin/wbengine.php`; from a framework checkout use `php bin/wbengine.php`.
+
+```sh
+php vendor/bin/wbengine.php user:create --email=EMAIL [--username=NAME] [--role=user|editor|admin] [--root=PATH] [--config=PATH]
+php vendor/bin/wbengine.php user:password --email=EMAIL [--root=PATH] [--config=PATH]
+php vendor/bin/wbengine.php user:list [--root=PATH] [--config=PATH]
+php vendor/bin/wbengine.php user:delete --email=EMAIL [--dry-run] [--root=PATH] [--config=PATH]
+php vendor/bin/wbengine.php user:delete --example [--dry-run] [--root=PATH] [--config=PATH]
+```
+
+Every command prints JSON on standard output and exits with `0`, or with `2` and a message on standard error when it refuses (the message never contains a password, a hash or SQL).
+
+```sh
+$ php vendor/bin/wbengine.php user:create --email=owner@corp.example.cz --role=admin --config=/var/www/html/src/Config/Settings.json
+Password:
+Repeat password:
+{"created": true, "id": 2, "email": "owner@corp.example.cz", "username": "owner", "role": "admin"}
+
+$ php vendor/bin/wbengine.php user:password --email=owner@corp.example.cz --config=...
+{"updated": true, "id": 2, "email": "owner@corp.example.cz"}
+
+$ php vendor/bin/wbengine.php user:list --config=...
+{"users": [{"id": 2, "username": "owner", "email": "owner@corp.example.cz", "role": "admin", "active": true}]}
+
+$ php vendor/bin/wbengine.php user:delete --example --dry-run --config=...
+{"deleted": [{"id": 1, "email": "admin@example.com", "role": "admin"}], "dryRun": true}
+```
+
+(The JSON is pretty printed in real output.)
+
+* **user:create** validates the e-mail, role and password with the same code as the API v2 users resource (`Api\Model\ApiUserModel`) and stores a `password_hash()` hash. The role defaults to `user`. `--username` defaults to the part of the e-mail before the `@` (characters other than letters, digits and `. _ + -` become `_`, and `-2`, `-3` is appended when the name is taken). An explicit `--username` may contain letters, digits and `. _ + @ -` and is refused when taken. An existing e-mail or username, an unknown role, an unreachable database or a missing configuration is refused and nothing is written. A user created this way can log in with the web form (which signs in by e-mail) and the API immediately.
+* **user:password** sets a new password for an existing user and deletes their rows in `cms_sessions`, so every device is logged out.
+* **user:list** is read only and prints the id, username, e-mail, role and an `active` flag (the account has a usable password; the placeholder value `0` does not). The anonymous user (id 0) and the password hash are never shown.
+* **user:delete** removes one user by e-mail, or with `--example` every user whose e-mail domain is reserved for documentation by RFC 2606 and RFC 6761: `example.com`, `example.org`, `example.net` or a subdomain of them, and the top level domains `.example`, `.test`, `.invalid` and `.localhost`. Domains are matched by whole labels, so `notexample.com` is not touched. The anonymous user is never deleted, and the command refuses when no active administrator would remain, so create the replacement administrator first. The user's refresh tokens and sessions are deleted in the same transaction and the link in `cms_api_audit.local_user_id` is cleared (the audit rows stay). Integration keys created by the user are not changed: revoke them from the integrations screen if they should stop working. `--dry-run` only prints who would be deleted. The output lists the id, e-mail and role of every deleted user.
+
+**Passwords are never an argument.** They would end up in the shell history and in the process list of the machine. A `--password` option (or `--pass`, `--passwd`, `--pwd`, `--pw`) is refused, and the environment is not read either. On a terminal the password is requested twice without echo (the terminal state is restored on errors and on Ctrl+C). Without a terminal one line is read from standard input, which is how to automate it:
+
+```sh
+printf '%s\n' "$ADMIN_PASSWORD" | php vendor/bin/wbengine.php user:create --email=owner@corp.example.cz --role=admin --config=...
+```
+
+Keep the secret in a protected file or a secret store and avoid `echo` on a shared machine with `set -x`. The password must be 12 to 72 bytes long (the API itself enforces no minimum, the CLI does for the accounts it creates; 72 bytes is the limit of bcrypt). The column `cms_users.password` must be `varchar(255)`.
+
+**Forgotten password.** Run `user:password --email=...` on the server. It does not need the old password, and the previous password and all logins stop working.
+
+**First administrator on a fresh install.** The schema of the skeleton application seeds a demo account `admin@example.com` (user `admin`, role `admin`) with a published demo password, and the anonymous user with id 0. Never keep that account on a reachable site. Replace it in this order: create your own administrator with `user:create --role=admin`, log in with it to check that it works, then run `user:delete --example --dry-run` to see which demo accounts would go and `user:delete --example` to remove them. Alternatively change the demo password with `user:password --email=admin@example.com`, but a real administrator is preferable.
+
+In the skeleton's container the binary is `vendor/bin/wbengine.php` in `/var/www/html`, for example `docker compose exec web php vendor/bin/wbengine.php user:create --email=owner@corp.example.cz --role=admin --config=src/Config/Settings.json` (add `-T` and pipe the password for automation, otherwise the terminal prompt is used).
+
 ## Configuration reference
 
 `src/Config/Settings.json`:
@@ -888,22 +936,21 @@ changes and absence of logout resurrection after an older closed worker exits.
 | Key | Meaning |
 |-----|---------|
 | `timeZone` | PHP time zone, for example `Europe/Prague` |
-| `codePage` | HTML charset, `utf8` |
-| `debug` | `true` shows the debug bar and detailed errors. Never in production |
-| `minimizeHtml`, `minimizeCss`, `minimizeJs` | `minimizeHtml` is deprecated and ignored by core dispatch in 4.0; CSS/JS settings retain their existing behavior |
-| `cdnPath` | prefix for static assets |
-| `cssFiles` | list of CSS files to combine when `minimizeCss` is on |
-| `rateLimit` | `login`: `enabled` (default `true`), `maxAttempts` per IP and account (5), `ipMaxAttempts` per IP (20), `accountMaxAttempts` per account (25), `window` in seconds (900), `dir` for the counter files |
+| `debug` | `true` shows the debug bar and detailed errors. Never in production. `WBENGINE_DEBUG` overrides it |
+| `dbAdapterDefinition` | `adapterName` (`Mysqli`), `hostname`, `port`, `database`, `username`, `password`, `charset` (use `utf8mb4`) |
+| `renderer` | `adapterName` (`NativeRenderer`; `SmartyRenderer` only with the optional compatibility package), `autoEscape` (default `true`), `templatesDir`, `compiledDir`, `configDir`, `compileCheck` (default `true`; set `false` in production to skip the template change check, then clear the compiled directory on deploy) |
+| `i18n` | `enabled` (default `false`), `default`, `locales`, `detect`, `urlPrefix`, `prefixDefault`, `cookie`, `cookieDays`, `dir`, `baseUrl` (public origin for absolute hreflang links). See Internationalisation |
+| `cache` | `enabled` (default `false`), `driver` (`apcu` or `file`), `ttl` in seconds (default 300), `dir` for the file driver, `pages`: `enabled`, `ttl` (default 60), `allowPaths`, `denyPaths` for the whole page cache. See the performance notes |
 | `counters` | `views`: `enabled` (default `false`), `hits` (50) and `seconds` (60) per batch, `dir` for the counter files. Batches the article view counter |
-| `i18n` | `enabled` (default `false`), `default`, `locales`, `detect`, `urlPrefix`, `prefixDefault`, `cookie`, `cookieDays`, `dir`. See Internationalisation |
-| `cache` | `enabled` (default `false`), `driver` (`apcu` or `file`), `ttl` in seconds (default 300), `dir` for the file driver, `pages`: `{ "enabled": false, "ttl": 60 }` for the whole page cache. See the performance notes |
-| `renderer` | `adapterName` (`SmartyRenderer` or `NativeRenderer`), `autoEscape` (both adapters, default `true`; `false` is a legacy migration option), `templatesDir`, `compiledDir`, `configDir`, `compileCheck` (default `true`; set `false` in production to skip the template change check, then clear the compiled directory on deploy) |
-| `dbAdapterDefinition` | `adapterName` (`Mysqli`), `hostname`, `database`, `username`, `password`, `charset` |
-| `jwt` | `accessKey` and `refreshKey`, at least 32 characters each |
-| `recaptcha` | `secretKey` for the login form. Empty means captcha checks fail closed |
-| `ipAdmins` | list of administrator IP addresses |
+| `rateLimit` | `login`: `enabled` (default `true`), `maxAttempts` per IP and account (5), `ipMaxAttempts` per IP (20), `accountMaxAttempts` per account (25), `window` in seconds (900), `dir` for the counter files |
+| `http` | `trustedProxies` (addresses or CIDR ranges of reverse proxies) and `forwardedHeaders` (`x-forwarded-for`, `x-forwarded-proto`). Both default to empty: forwarded headers are never trusted unless listed |
+| `recaptcha` | `secretKey` for the login form. Empty means captcha checks fail closed. `WBENGINE_RECAPTCHA_SECRET` overrides it |
+| `apiV2` | `enabled` (default `false`) switches on `/api/v2`; `imageDirectory` is the directory for uploaded images (`WBENGINE_IMAGE_DIR` overrides it) |
+| `analytics` | `enabled` (default `false`), `timezone` (default `UTC`), `retentionDays` (default `62`, allowed 31 to 365). Identity-free daily aggregates, needs migration `4.0.0/006-analytics.sql` |
+| `seo` | `allowIndexing` (default `true`), `disallow` and `sitemapExclude` (lists of paths starting with `/`) for `Seo\Crawlers`, see [robots.txt and sitemap.xml](#robotstxt-and-sitemapxml) |
+| `audit` | `retentionDays` (default `365`, allowed 30 to 3650) for `cms_api_audit` and `cms_api_changes`, `revisionRetentionDays` (default `365`, allowed 30 to 3650) for `cms_api_revisions`. Applied by `audit:prune` |
 
-Environment variables `WBENGINE_JWT_KEY`, `WBENGINE_JWT_REFRESH_KEY` and `WBENGINE_RECAPTCHA_SECRET` override the matching settings. Generate keys with `openssl rand -hex 32`. Keep `Settings.json` out of version control.
+An application may add keys of its own, and a key the framework does not read (for example one left from an older version) is ignored. The environment variables `WBENGINE_DEBUG`, `WBENGINE_RECAPTCHA_SECRET` and `WBENGINE_IMAGE_DIR` override the matching settings. Keep `Settings.json` out of version control.
 
 ## Debug tooling
 
@@ -911,7 +958,7 @@ With `"debug": true` a bar is appended to the page showing the PHP version, the 
 
 Debug mode also turns on `display_errors`. It exposes SQL and paths, so it must never be enabled on a public server. With debug off, an uncaught exception shows a readable, non-sensitive error page with a reference code; the exception class, message, file and line are written to the PHP error log under the same reference code. Configuration failures have a specific checklist for `src/Config/Settings.json` without exposing server paths. During local recovery, `WBENGINE_DEBUG=1` enables the exception detail template even when the configuration file cannot be loaded. Remove that environment variable before exposing the site publicly.
 
-In 4.0, `Site::initialize()` automatically assigns `server`, `dbinfo` and
+`Site::initialize()` automatically assigns `server`, `dbinfo` and
 `phpversion` only when debug is enabled. Production templates no longer receive
 these diagnostic values by default. If an internal page explicitly needs them,
 call `$app->getSite()->assignDiagnostics()` after site initialization; it assigns
@@ -923,7 +970,7 @@ one bound SQL lookup for exact database collation, so it can itself open the
 connection; diagnostics add no SQL beyond that necessary lookup. Content, navigation and custom boxes can still require database access.
 Keep diagnostic output restricted to trusted users and escape the values normally.
 
-### HTML whitespace and transfer compression in 4.0
+### HTML whitespace and transfer compression
 
 `Renderer::dispatch()` emits the rendered template through the selected adapter's
 `display()` method. It does not rewrite whitespace in the result. Both adapters
@@ -931,11 +978,7 @@ preserve the rendered bytes of trusted HTML, including `pre`, `textarea`, inline
 JavaScript/CSS, attribute values and JSON script text. Ordinary template variables
 still use the renderer's existing output-escaping rules.
 
-The legacy `minimizeHtml` setting is ignored by core dispatch, including when true.
-`Config::minimizeHtml()` remains readable for existing external callers and is
-marked deprecated; remove this setting from new application configurations. The
-old whole-document whitespace regex is no longer available as a runtime option.
-CSS/JS settings and template compilation rules are outside this change.
+There is no setting that minifies or rewrites the HTML.
 
 Enable gzip or Brotli at the webserver or reverse proxy to reduce transfer size
 without changing HTML content. Keep encoding negotiation and `Vary: Accept-Encoding`
@@ -949,7 +992,7 @@ renderer behavior cannot repair an already stored response. Render fresh output
 from the original templates/content. Uncompressed bodies can be larger after this
 change, so check transfer compression in the deployment configuration.
 
-## Performance notes and roadmap
+## Performance notes
 
 For large box tables, the optional migration
 [`migrations/4.0.0/001-boxes-section-order.sql`](migrations/4.0.0/001-boxes-section-order.sql)
@@ -972,63 +1015,9 @@ change does not alter cached rows.
 
 The repeatable test benchmark is
 `docker compose -p wbengine-modernization run --rm php php tests/benchmarks/content-lookup.php`.
-It uses connection-local temporary tables, 30,000 boxes over 100 sections, 20 percent
-shared boxes in each section and 140 matching boxes. Median SQL times from 15 runs:
-MySQL 8.4, original/no index 5.3782 ms versus factored/section-order 0.3839 ms;
-MariaDB 11.4, 6.6089 ms versus 0.3637 ms. EXPLAIN estimates fall from about 30,000
-rows to 300. The chosen combination avoids filesort in these datasets; the
-`(section_id, shared, order)` candidate still needs filesort. These are warm DB
-buffer measurements with application cache off, not cold-disk or web throughput
-claims. Warm memory/file box-cache samples execute zero SQL queries.
+With 30,000 boxes over 100 sections and 20 percent shared boxes, the factored query with the index takes about 0.4 ms against 5.4 ms (MySQL 8.4) or 6.6 ms (MariaDB 11.4) without it, and EXPLAIN estimates fall from about 30,000 rows to 300. These are warm database buffer figures with the application cache off. The index adds a little write work (about 0.5 ms per batch of 1,000 inserts), so remeasure for a write-heavy workload.
 
-Indexes add write work: median batches of 1,000 inserts increased from 2.4174 to
-2.9838 ms on MySQL and from 2.1693 to 2.7339 ms on MariaDB in this fixture. Cleanup
-is outside the timed insertion samples. Remeasure for a different section count,
-shared ratio or write-heavy workload. A relational membership table is deferred
-until measured JSON filtering cost warrants its migration and API complexity.
-
-The URL-map optimization is deferred. Before FIX-02, 10,000 visible sites took
-0.1468 ms through the link index, 0.9076 ms for the old warm in-memory scan and
-20.0181 ms for the old file-cache read/scan. Those full-table cache paths have now
-been removed. Current selection always executes one bound SQL query, whether a
-memory/file cache driver is enabled or disabled; random URLs create no lookup
-cache entries. This preserves the actual column collation, accent/case/padding,
-strict values, visibility and highest-site-ID selection. Site row edits become
-visible immediately on an uncached page; whole-page caches still need normal
-invalidation/TTL. Translations retain their separate existing data-cache policy.
-
-FIX-02 regressions cover stored `/café/` matching `/cafe/` under unicode_ci and
-rejecting `/CAFÉ/` under bin, plus decomposed Unicode, padding, invalid strict values,
-hidden rows, duplicates, prefixes and injection-shaped inputs on MySQL/MariaDB.
-Production initialization now includes that one necessary site query. Anonymous
-whole-page HITs and terminal custom routes still bypass CMS selection as before.
-The benchmark labels the selected cache-driver cases as SQL lookups and measures
-any hypothetical full-table map build separately; it does not claim zero-SQL site
-selection or a current full-table scan.
-
-What the engine does well today: a single connection opened only when needed, no model hydration, compiled native templates, bound parameter queries, and a debug bar that makes the query count visible on every page.
-
-`Site::isMenuSelected()` now resolves all parent URL prefixes in one bound SQL
-statement and reuses their IDs for the rest of that Site's current prefix snapshot.
-Checking only the current positive site ID needs no lookup. This avoids a query per
-prefix for every menu item. A changed prefix list or `Site::initialize()` resets the
-snapshot. `Menu::selected()` retains its existing current-page-only behavior.
-
-The parent lookup still includes hidden and strict sites and uses the database's
-actual column collation for case/accent/binary comparisons. Duplicate links now pick
-the lowest `site_id` deterministically. The URL parser's bare prefix `/blog` first
-matches an exact stored link, then falls back to `/blog/` when the exact link is
-missing. Missing prefixes retain ID 0 in `getUrlPairsWithSiteId()`, but zero/negative
-IDs are never active menu entries.
-
-This uses at most one menu-selection SQL statement even with a warm data cache;
-`sites:visible` alone cannot preserve hidden-parent and database collation behavior.
-There is no persistent cache entry per requested URL. The new model method
-`SiteModel::getSiteIdsByUrls(array $urls)` resolves exact URLs in input order,
-including duplicates, and returns integer IDs or zero for misses. SQL work still
-scales with the number of URL prefixes, while statement round trips do not scale
-with the number of menu items. Navigation using this parent helper can therefore
-add one statement to the historical skeleton figures below.
+Site selection always executes one bound SQL query, whether a cache driver is enabled or not: it keeps the real column collation, strict values, visibility and the highest site id for duplicates. `Site::isMenuSelected()` resolves all parent URL prefixes in one statement, so menu rendering does not add a query per menu item.
 
 Measured queries per page in the skeleton application (debug bar):
 
@@ -1048,21 +1037,18 @@ What changed:
 
 * **Page cache** (opt-in, needs the cache enabled): `"cache": {"enabled": true, "driver": "apcu", "pages": {"enabled": true, "ttl": 60}}`. Anonymous visitors get a stored copy of the page, served before any box runs. A hit costs no database query for a visitor without a session cookie and one session lookup for a returning visitor (to be sure they are not logged in). A page is stored only when it is the same for everybody: a plain `GET` without a query string or `Authorization` header, for a visitor who is not logged in, a `200` HTML response, no write to the session (so the login page with its CSRF token is never stored), the site does not require a login, and the URL is exactly the site's own link (a deeper path that falls back to it is not stored, which also keeps the number of entries bounded by the number of sites). Responses carry `X-WBengine-Cache: HIT`, `MISS-STORED` or `BYPASS`, plus an `ETag` and `304` support. The TTL (60 seconds by default) bounds staleness; the API flushes the pages when sections change; after editing `cms_sites`, `cms_menu`, `cms_sections`, `cms_boxes` or articles directly in the database, call `POST /api/cache/flush` (admin token), which also reaches an APCu cache, or wait for the TTL. If a page depends on anything besides the URL and the login state (device type, a language cookie, the time), do not enable the page cache for that site. Indicative throughput of the skeleton home page in the same Docker VM: about 570 requests per second without any cache, about 725 with the data cache, about 1,175 with the page cache (a single completed run, treat it as a direction).
 
-Still open, in the order I recommend:
-
-1. Automatic invalidation of the page cache when content tables change (today the API flushes it, other edits use `Cache::flush()` or the TTL).
-4. Production setup: opcache with `composer dump-autoload --classmap-authoritative`, `php.ini-production`, and `"compileCheck": false` in the renderer settings (clear compiled templates when deploying changed sources).
+Production setup: opcache with `composer dump-autoload --classmap-authoritative`, `php.ini-production`, and `"compileCheck": false` in the renderer settings (clear compiled templates when deploying changed sources).
 
 ## Security notes
 
 * Use bound parameters for every value (see the database layer).
 * Keep `debug` off in production and `Settings.json` out of git.
-* The API authorizes by role (`user`, `editor`, `admin`) checked against the database. Give every new API action an explicit role: `isAuthenticated()` without one only checks that the token is valid.
-* Both WBengine renderer adapters escape output by default in 4.0. Use `{$value|escape}` and `{$html|raw}` explicitly during migration. Set `renderer.autoEscape: false` only as a temporary legacy compatibility setting, then migrate trusted HTML and re-enable escaping.
+* The API authorizes by integration key scope. A key is stored only as a hash, shown once, and every request is checked against the keys table. Roles (`user`, `editor`, `admin`) are read from the database whenever one is needed, never from a session or a form.
+* Both WBengine renderer adapters escape output by default. Use `{$value|escape}` and `{$html|raw}` explicitly during migration. Set `renderer.autoEscape: false` only as a temporary legacy compatibility setting, then migrate trusted HTML and re-enable escaping.
 * Put TLS in front of the application. The session cookie is marked `Secure` only when the request arrives over HTTPS.
 * Report problems privately to the maintainers.
 
-### Page cache controls in 4.0
+### Page cache controls
 
 Use exact canonical paths to restrict shared page caching:
 
@@ -1125,15 +1111,13 @@ reuses raw HTML cached during legacy migration. Existing compiled templates are
 recompiled into a new compiler version and old fragment entries are not reused. Clear compiled templates during deployment when
 `compileCheck` is disabled. The legacy `Runtime::cache()` helper remains public-only.
 
-Before deploying 4.0, widen `cms_users.password` to `varchar(255)`. Creating or
+Widen `cms_users.password` to `varchar(255)`. Creating or
 changing a password now fails when a secure hash cannot fit. Existing legacy MD5
 passwords can still log in and are upgraded once the schema supports it.
 
 ## Development and tests
 
-The next major version is **4.0.0**, currently in development. The
-[modernization plan](plan-framework-improvements.md) records completed work, active
-tasks, dependencies, migration procedures and the remaining release gates. New PHP
+The [modernization plan](plan-framework-improvements.md) records completed work, dependencies and migration procedures. New PHP
 features must follow the existing Application/Site/Section/Box object tree,
 namespaces, lazy services, model and renderer adapter conventions.
 
@@ -1149,27 +1133,57 @@ Use `PHP_VERSION=8.3 docker compose build` (and `docker compose run --rm php com
 
 The integration tests create their tables from `tests/schema.sql`. They are skipped when the database is not reachable. For new installations use the `utf8mb4` connection charset: the older `utf8` alias is three bytes per character and cannot carry emoji.
 
-## Upgrading from 3.0
+## Upgrading
+
+### From 6.6 to 6.7
+
+* A site that uses analytics applies `migrations/6.7.0/013-analytics-locale.sql` (safe to rerun). Without it nothing breaks: counting goes on as before and the overview has `per_locale: false`. With it each view is recorded with the language of the request, the totals stay the sum of all languages, and `/api/v2/analytics/overview` adds `by_locale` and an optional `locale` filter. Views counted earlier keep an empty language and are reported as not recorded per language. `doctor` reports the migration when analytics is enabled.
+
+### From 6.5 to 6.6
+
+* No migration. `/robots.txt` and `/sitemap.xml` exist only when the application calls `Wbengine\Seo\Crawlers::register($app)` before `run()`. The settings `seo.*` are optional.
+
+### From 6.4 to 6.5
+
+* No migration and no setting. The MCP server reads statistics when the key has the Analytics choice and analytics is switched on for the site.
+
+### From 6.3 to 6.4
+
+* No migration. The MCP server offers more tools; a site whose agents should attach article boxes registers a box type that renders articles: `BoxRegistry::current()->register('story', 'blog', 'story', [], ['central'], ['renders' => 'article'])`. Images need `apiV2.imageDirectory` or `WBENGINE_IMAGE_DIR`.
+
+### From 6.2 to 6.3
+
+* No migration and no setting. The MCP server is optional and runs outside the site; the Integrations page gained the presets and the client configuration block.
+
+### From 5.x to 6.0
+
+* The settings `codePage`, `cdnPath`, `cssFiles`, `ipAdmins`, `minimizeHtml`, `minimizeCss` and `minimizeJs` and their `Config` getters (`getHtmlHeaderCharset()`, `getCdnPath()`, `getCssCollection()`, `getAdminIpCollection()`, `minimizeHtml()`, `minimizeCss()`, `minimizejs()`) are removed, together with the `minimizeCss` template variable. Nothing in the framework read them. An existing `Settings.json` keeps working, the leftover keys are ignored; delete them. If a template used `{$minimizeCss}`, write the file name yourself.
+
+### From 4.x to 5.0
+
+* API v1 is removed: `/api/auth`, `/api/users`, `/api/sections`, `/api/translations` and `/api/cache/flush`, together with the JWT login and the refresh cookie. The only API is v2 (`/api/v2`) with integration keys; users, sections, translations and the cache flush are v2 resources. There is no login through the API: users sign in on the web with `Box\Auth`. Clients of the old routes must move to API v2 with an integration key.
+* The dependency `firebase/php-jwt` is gone: the framework has no runtime Composer package. The `jwt` section of `Settings.json` and the `WBENGINE_JWT_*` variables are ignored; remove them. `doctor` no longer checks them.
+* Remove the application code that starts the old API (`new \Wbengine\Api(); $api->Initialize(); $api->end();` in a box or bootstrap) and the API page and box. API v2 is dispatched by the application itself when `apiV2.enabled` is `true`.
+* Drop the unused refresh token table with `migrations/5.0.0/010-drop-refresh-tokens.sql`.
+* Removed classes and methods: `Wbengine\Auth`, `Api::Initialize()`, `Api::end()`, the CORS and cookie setters of `Api`, `User::getJwtToken()`, `User::useJwt()`, `WbengineRestapiAbstract::isAuthenticated()`, `getSectionModel()` and `ApiSectionModel`.
+* Rows of the change log written by the old API keep the source `v1`; new rows use `v2` or `cli`.
+
+### From 3.0
 
 * PHP 8.3 or newer is required.
-* `firebase/php-jwt` moved from 5 to 7. If you call it yourself, decode with a `Key` object.
-* JWT signing keys are no longer built in. Add a `jwt` section to `Settings.json` or set the environment variables. Authentication refuses to start without them. The keys that used to ship with the library are public and must not be used.
 * Add a `recaptcha` section if you use the login captcha. The previous built in secret is removed.
 * Widen the password column: `ALTER TABLE cms_users MODIFY password varchar(255) NOT NULL DEFAULT '0';`
 * Replace string built SQL with bound parameters. `Db::query()` and the fetch helpers accept an array of parameters. `Db::createUpdateQuery()` is removed, use `Db::update()`.
 * `SiteModel::getUrlId()` is replaced by `getUrlCandidates()`, which returns an array.
-* The `/api/sections` routes now require an admin token, and users and sections accept only whitelisted fields.
-* Add the refresh token column `family_started_at` (`schemas/migrations/004-refresh-token-family-start.sql` in the skeleton): a refresh token family now has an absolute lifetime. Without it logging in works but no refresh token is issued.
-* Create the refresh token table (`schemas/migrations/003-add-refresh-tokens.sql` in the skeleton). Without it logging in still works, but refreshing answers 401. Clients must log in again once, the old refresh cookie is not accepted. Check your cookie settings: the defaults changed (access token 15 minutes, refresh token 7 days, cookie path `/api/auth/`, `SameSite=Strict`).
-* Add `cms_users.role` (`ALTER TABLE cms_users ADD COLUMN role varchar(20) NOT NULL DEFAULT 'user';`) and promote your administrators, otherwise privileged API calls answer 403.
-* API routes accept URLs with or without a trailing slash. If your `.htaccess` adds a trailing slash with a 301 redirect, exclude `/api`, because a redirect turns a POST into a GET.
+* Add `cms_users.role` (`ALTER TABLE cms_users ADD COLUMN role varchar(20) NOT NULL DEFAULT 'user';`) and promote your administrators.
+* If your `.htaccess` adds a trailing slash with a 301 redirect, exclude `/api`, because a redirect turns a POST into a GET, and keep the query string in the rewrite rule (`[QSA,L]`), otherwise API filters and dates are lost.
 
 ## License
 
 MIT, see [LICENSE.md](LICENSE.md).
 
 
-## Development and deployment CLI (4.0)
+## Command line tools
 
 Composer installs `vendor/bin/wbengine.php` and `vendor/bin/migrate-content.php` in applications. From a framework checkout use `php bin/wbengine.php`. Both entry points load the host application autoloader through Composer's bin proxy or anchored installed-package paths. They never search the caller's current directory for executable code.
 
@@ -1177,6 +1191,14 @@ Composer installs `vendor/bin/wbengine.php` and `vendor/bin/migrate-content.php`
 vendor/bin/wbengine.php config:check --config=/site/src/Config/Settings.json --root=/site/src
 vendor/bin/wbengine.php doctor --config=/site/src/Config/Settings.json --root=/site/src
 vendor/bin/wbengine.php migration:status --config=/site/src/Config/Settings.json --root=/site/src
+vendor/bin/wbengine.php analytics:prune --config=/site/src/Config/Settings.json
+vendor/bin/wbengine.php audit:prune --config=/site/src/Config/Settings.json [--days=N] [--dry-run]
+vendor/bin/wbengine.php audit:list --config=/site/src/Config/Settings.json [--limit=N] [--resource=NAME] [--actor=ACTOR]
+vendor/bin/wbengine.php user:create --email=owner@example.cz --role=admin --config=/site/src/Config/Settings.json
+vendor/bin/wbengine.php user:password --email=owner@example.cz --config=/site/src/Config/Settings.json
+vendor/bin/wbengine.php user:list --config=/site/src/Config/Settings.json
+vendor/bin/wbengine.php user:delete --email=demo@example.com [--dry-run] --config=/site/src/Config/Settings.json
+vendor/bin/wbengine.php integrations:install --root=/site/src --config=/site/src/Config/Settings.json [--apply]
 vendor/bin/wbengine.php generate:box --root=/site/src --namespace=App --section=Main --module=Welcome --method=index
 ```
 

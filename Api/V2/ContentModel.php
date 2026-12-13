@@ -22,8 +22,31 @@ class ContentModel extends Model
     {
         $def = Resources::definition($resource);
         $pagination = Contract::pagination($query);
-        $rows = Db::fetchAllAssoc('SELECT * FROM ' . Db::identifier($def['table']) . ' ORDER BY ' . Db::identifier($def['id']) . ' LIMIT ? OFFSET ?', [$pagination['per_page'], $pagination['offset']]);
-        $count = (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM ' . Db::identifier($def['table']))['n'];
+        // Only pages (title, link), boxes (name) and articles (title) can be searched, on a prepared LIKE with escaped wildcards.
+        $where = '';
+        $params = [];
+        $search = Contract::search($query);
+        $conditions = [];
+        if (null !== $search && in_array($resource, ['pages', 'boxes', 'articles'], true)) {
+            $columns = match ($resource) { 'pages' => ['title', 'link'], 'articles' => ['title'], default => ['name'] };
+            $conditions[] = '(' . implode(' OR ', array_map(fn ($column) => Db::identifier($column) . " LIKE ? ESCAPE '\\\\'", $columns)) . ')';
+            $params = array_fill(0, count($columns), Contract::likePattern($search));
+        }
+        if ('articles' === $resource) {
+            foreach (['hidden', 'has_draft'] as $filter) {
+                if (!array_key_exists($filter, $query)) { continue; }
+                if (!is_string($query[$filter]) || !in_array($query[$filter], ['0', '1'], true)) { throw new Problem('invalid_filter', 'The filter ' . $filter . ' must be 0 or 1.'); }
+                if ('hidden' === $filter) {
+                    if (!\Wbengine\Content\ArticleVisibility::isSupported()) { throw new Problem('hide_unavailable', 'Hiding articles needs the database update 6.2.0/012.', 409); }
+                    $conditions[] = 'hidden = ' . (int) $query[$filter];
+                } else {
+                    $conditions[] = ('1' === $query[$filter] ? '' : 'NOT ') . 'EXISTS (SELECT 1 FROM cms_api_drafts d WHERE d.article_id = ' . Db::identifier($def['id']) . ')';
+                }
+            }
+        }
+        if ($conditions) { $where = ' WHERE ' . implode(' AND ', $conditions); }
+        $rows = Db::fetchAllAssoc('SELECT * FROM ' . Db::identifier($def['table']) . $where . ' ORDER BY ' . Db::identifier($def['id']) . ' LIMIT ? OFFSET ?', array_merge($params, [$pagination['per_page'], $pagination['offset']]));
+        $count = (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM ' . Db::identifier($def['table']) . $where, $params)['n'];
         $items = array_map(fn ($row) => $this->publicRow($resource, $row), $rows);
         if ('articles' === $resource && $items) {
             $ids = array_column($items, 'id');
@@ -33,14 +56,52 @@ class ContentModel extends Model
             foreach ($items as &$item) { $item['has_draft'] = array_key_exists($item['id'], $titles); $item['draft_title'] = $titles[$item['id']] ?? null; }
             unset($item);
         }
+        if ($items && in_array($resource, ['articles', 'pages', 'menu'], true)) { $items = $this->withTranslationLocales($resource, $items, $def['id']); }
         return Contract::page($items, $query, $count);
+    }
+
+    /**
+     * Adds "translation_locales" (the languages that have a translation) to every item with one
+     * query, so a client can show "3 of 20 languages" without asking for each language.
+     * An article counts a language from its draft when a draft exists, as the editor does.
+     */
+    private function withTranslationLocales(string $resource, array $items, string $idField): array
+    {
+        [$table, $key] = match ($resource) { 'articles' => ['cms_article_translations', 'article_id'], 'pages' => ['cms_site_translations', 'site_id'], default => ['cms_menu_translations', 'menu_id'] };
+        $ids = array_column($items, $idField);
+        $found = [];
+        foreach (Db::fetchAllAssoc('SELECT ' . Db::identifier($key) . ' AS record_id, locale FROM ' . Db::identifier($table) . ' WHERE ' . Db::identifier($key) . ' IN (' . implode(',', array_fill(0, count($ids), '?')) . ') ORDER BY locale', $ids) as $row) { $found[(int) $row['record_id']][$row['locale']] = true; }
+        if ('articles' === $resource) {
+            foreach (Db::fetchAllAssoc('SELECT article_id, payload FROM cms_api_drafts WHERE article_id IN (' . implode(',', array_fill(0, count($ids), '?')) . ')', $ids) as $draft) {
+                $found[(int) $draft['article_id']] = array_fill_keys(array_keys((array) (json_decode($draft['payload'], true, 64, JSON_THROW_ON_ERROR)['translations'] ?? [])), true);
+            }
+        }
+        foreach ($items as &$item) { $locales = array_keys($found[(int) $item[$idField]] ?? []); sort($locales); $item['translation_locales'] = $locales; }
+        unset($item);
+        return $items;
+    }
+
+    /**
+     * Ids of the boxes visible on a page (listed in its sites or shared, as Section\Model selects
+     * them) that render articles. Read-only and derived, never part of the writable fields.
+     */
+    private function articleBoxIds(int $siteId): array
+    {
+        $ids = [];
+        foreach (Db::fetchAllAssoc("SELECT id, module, method FROM cms_boxes WHERE (CASE WHEN JSON_VALID(sites) THEN JSON_SEARCH(sites, 'one', ?) IS NOT NULL ELSE 0 END OR shared = 1) ORDER BY id", [(string) $siteId]) as $box) {
+            if ($this->boxes->rendersArticles((string) $box['module'], (string) $box['method'])) { $ids[] = (int) $box['id']; }
+        }
+        return $ids;
     }
 
     public function read(string $resource, $id): array
     {
         if ('articles' === $resource) { return $this->articleResponse($this->articleState(Resources::id($id))); }
         $row = $this->row($resource, Resources::id($id));
-        return ['data' => $this->publicRow($resource, $row), 'etag' => Resources::etag($row)];
+        $data = $this->publicRow($resource, $row);
+        if (in_array($resource, ['pages', 'menu'], true)) { $data = $this->withTranslationLocales($resource, [$data], Resources::definition($resource)['id'])[0]; }
+        if ('pages' === $resource) { $data['article_box_ids'] = $this->articleBoxIds((int) $row['site_id']); }
+        return ['data' => $data, 'etag' => Resources::etag($row)];
     }
 
     public function create(string $resource, array $data, array $actor): array
@@ -288,6 +349,35 @@ class ContentModel extends Model
         } catch (\Throwable $e) { $connection->rollback(); throw $e; }
     }
 
+    /**
+     * Hide or show an article. A hidden article is not displayed and its page is not found (404), its menu
+     * item disappears. Idempotent. Requires migration 6.2.0/012.
+     */
+    public function setArticleHidden($id, bool $hidden, ?string $etag, array $actor): array
+    {
+        $id = Resources::id($id);
+        $connection = $this->beginContentTransaction('articles');
+        $changed = false;
+        try {
+            $state = $this->articleState($id, true);
+            if (!array_key_exists('hidden', $state['published'])) { throw new Problem('hide_unavailable', 'Hiding articles needs the database update 6.2.0/012.', 409); }
+            Resources::match($etag, $state);
+            if ($hidden === (1 === (int) $state['published']['hidden'])) {
+                $result = $this->articleResponse($state);
+            } else {
+                Db::update('cms_articles', ['hidden' => $hidden ? 1 : 0], ['id' => $id]);
+                $after = $this->articleState($id, true);
+                $this->verifyStored($after['published'], ['hidden' => $hidden ? 1 : 0]);
+                $this->change('articles', $id, $hidden ? 'hide' : 'unhide', $state, $after, $actor);
+                $result = $this->articleResponse($after);
+                $changed = true;
+            }
+            $connection->commit();
+        } catch (\Throwable $e) { $connection->rollback(); throw $e; }
+        if ($changed) { ($this->flusher)(); }
+        return $result;
+    }
+
     public function publish($id, ?string $etag, array $actor): array
     {
         $id = Resources::id($id);
@@ -458,7 +548,11 @@ class ContentModel extends Model
         }
     }
 
-    private function sourceEtag(array $state): string { return Resources::etag([$state['published'], $state['translations']]); }
+    /**
+     * Identity of the published text a draft is based on. Hiding is no content change, so `hidden` is not part of it:
+     * a draft written before an article was hidden can still be published afterwards.
+     */
+    private function sourceEtag(array $state): string { return Resources::etag([array_diff_key($state['published'], ['hidden' => 1]), $state['translations']]); }
 
     private function articleFields(array $row): array { return array_intersect_key($row, Resources::definition('articles')['fields']); }
 
@@ -473,6 +567,8 @@ class ContentModel extends Model
     private function articleResponse(array $state): array
     {
         $data = $this->publicRow('articles', $state['published']);
+        $data['translation_locales'] = array_keys((array) $this->draftPayload($state)['translations']);
+        sort($data['translation_locales']);
         $data['translations'] = (object) $this->draftPayload(['draft' => null] + $state)['translations'];
         $data['draft'] = null === $state['draft'] ? null : $this->draftPayload($state) + ['revision_id' => $state['draft']['revision_id']];
         if (null !== $data['draft']) { $data['draft']['translations'] = (object) $data['draft']['translations']; }
@@ -525,15 +621,7 @@ class ContentModel extends Model
 
     protected function change(string $resource, int|string $id, string $action, ?array $before, ?array $after, array $actor): void
     {
-        $data = [
-            'resource' => $resource, 'resource_id' => (string) $id, 'action' => $action,
-            'before_data' => null === $before ? null : json_encode($before, JSON_THROW_ON_ERROR),
-            'after_data' => null === $after ? null : json_encode($after, JSON_THROW_ON_ERROR),
-            'integration_id' => $actor['integration_id'], 'central_actor' => $actor['central_actor'] ?? null, 'created_at' => time(),
-        ];
-        $changeId = Db::insert('cms_api_changes', $data);
-        $stored = Db::fetchAssoc('SELECT * FROM cms_api_changes WHERE change_id = ?', [$changeId]);
-        $this->verifyStored($stored, $data);
+        \Wbengine\Audit\ChangeLog::record($resource, $id, $action, $before, $after, $actor, 'v2');
         $this->audit($actor['integration_id'], $actor['central_actor'] ?? null, $resource . '.' . $action . ':' . $id, 'allowed');
     }
 
@@ -542,13 +630,18 @@ class ContentModel extends Model
         $row = array_change_key_case($row, CASE_LOWER);
         $def = Resources::definition($resource);
         $fields = array_merge([$def['id']], array_keys($def['fields']));
-        if ('articles' === $resource) { $fields = array_merge($fields, ['published']); }
+        if ('articles' === $resource) { $fields = array_merge($fields, ['published', 'hidden']); }
         if ('boxes' === $resource) {
             $row['type'] = $this->boxes->typeFor($row['module'], $row['method']);
             $row['settings'] = (object) json_decode($row['api_settings'] ?? '{}', true, 32, JSON_THROW_ON_ERROR);
             $row['sites'] = json_decode($row['sites'] ?? '[]', true, 32, JSON_THROW_ON_ERROR);
+            // Read-only, derived from the stored row: none of these is a writable field.
+            $row['renders_articles'] = $this->boxes->rendersArticles((string) $row['module'], (string) $row['method']);
+            $fields = array_merge($fields, ['module', 'method', 'renders_articles']);
         }
-        return array_intersect_key($row, array_fill_keys($fields, true));
+        $row = array_intersect_key($row, array_fill_keys($fields, true));
+        if ('articles' === $resource && array_key_exists('hidden', $row)) { $row['hidden'] = 1 === (int) $row['hidden']; }
+        return $row;
     }
 
     private function storageData(string $resource, array $data, ?array $before = null): array

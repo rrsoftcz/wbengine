@@ -32,6 +32,8 @@ class ApiV2Test extends TestCase
         self::assertSame('2.0', $response['body']['data']['api_version']);
         self::assertTrue($response['body']['data']['capabilities']['articles']['write']);
         self::assertFalse($response['body']['data']['capabilities']['templates']['write']);
+        self::assertIsString($response['body']['data']['i18n']['default']);
+        self::assertContains($response['body']['data']['i18n']['default'], $response['body']['data']['i18n']['locales']);
         self::assertArrayNotHasKey('php_version', $response['body']['data']);
         self::assertArrayNotHasKey('database', $response['body']['data']);
     }
@@ -71,6 +73,52 @@ class ApiV2Test extends TestCase
                 self::fail('Invalid pagination accepted');
             } catch (Problem $e) {
                 self::assertSame(400, $e->getCode());
+            }
+        }
+    }
+
+    public function testSearchTextIsBoundedAndWildcardsAreEscaped(): void
+    {
+        self::assertNull(Contract::search([]));
+        self::assertNull(Contract::search(['search' => '   ']));
+        self::assertSame('abc', Contract::search(['search' => ' abc ']));
+        self::assertSame(str_repeat('a', 100), Contract::search(['search' => str_repeat('a', 100)]));
+        self::assertSame('%50\\%\\_a\\\\b%', Contract::likePattern('50%_a\\b'));
+        foreach ([['search' => str_repeat('a', 101)], ['search' => ['x']], ['search' => "a\0b"]] as $query) {
+            try {
+                Contract::search($query);
+                self::fail('Invalid search accepted');
+            } catch (Problem $e) {
+                self::assertSame('invalid_search', $e->errorCode);
+                self::assertSame(400, $e->getCode());
+            }
+        }
+    }
+
+    public function testCapabilitiesAdvertiseSearch(): void
+    {
+        $data = (new V2(new Api()))->handle('GET', '/api/v2/capabilities')['body']['data'];
+        self::assertSame(['resources' => ['pages', 'boxes', 'articles'], 'max_length' => 100], $data['search']);
+    }
+
+    public function testBoxRegistryTellsWhichBoxesRenderArticles(): void
+    {
+        $registry = new V2\BoxRegistry();
+        $registry->register('story', 'blog', 'story', [], ['central'], ['renders' => 'article']);
+        $registry->register('promo', 'promo', 'show');
+        self::assertTrue($registry->rendersArticles('blog', 'story'));
+        self::assertFalse($registry->rendersArticles('promo', 'show'));
+        self::assertFalse($registry->rendersArticles('other', 'unregistered'));
+        self::assertTrue($registry->rendersArticles('Other', 'getArticleBox'));
+        self::assertTrue($registry->rendersArticles('Article', 'anything'));
+        self::assertSame('article', $registry->catalog()[0]['renders']);
+        self::assertNull($registry->catalog()[1]['renders']);
+        foreach ([['renders' => 'page'], ['module' => 'x']] as $metadata) {
+            try {
+                $registry->register('bad', 'bad', 'bad', [], ['central'], $metadata);
+                self::fail('Invalid metadata accepted');
+            } catch (\InvalidArgumentException $e) {
+                self::assertStringContainsString('metadata', $e->getMessage());
             }
         }
     }
@@ -178,7 +226,7 @@ class ApiV2Test extends TestCase
                 $api->setTerminator(static function () { throw new ApiV2ResponseSent(); });
                 ob_start();
                 try {
-                    $api->Initialize();
+                    $api->dispatchV2();
                     self::fail('API v2 did not send a response.');
                 } catch (ApiV2ResponseSent $e) {
                     $body = json_decode(ob_get_contents(), true, 64, JSON_THROW_ON_ERROR);
@@ -212,7 +260,7 @@ class ApiV2Test extends TestCase
 class ApiV2MemoryModel extends Model
 {
     public array $events = [];
-    public function authenticate(string $token): ?array
+    public function authenticate(string $token, ?string $clientIp = null): ?array
     {
         if ('failure' === $token) {
             throw new \RuntimeException('SQL /secret/password');
@@ -225,7 +273,7 @@ class ApiV2MemoryModel extends Model
         }
         return null;
     }
-    public function audit(?int $integrationId, ?string $centralActor, string $action, string $outcome, ?int $localUserId = null): void
+    public function audit(?int $integrationId, ?string $centralActor, string $action, string $outcome, ?int $localUserId = null, ?string $detail = null): void
     {
         $this->events[] = [$integrationId, $centralActor, $action, $outcome];
     }

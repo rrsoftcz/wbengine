@@ -1129,7 +1129,8 @@ class Detector
      */
     public function match($regex, $userAgent = null)
     {
-        $match = (bool) preg_match(sprintf('#%s#is', $regex), (false === empty($userAgent) ? $userAgent : $this->userAgent), $matches);
+        // A request without a User-Agent (a monitor, many robots) has none: match nothing, without a deprecation per rule.
+        $match = (bool) preg_match(sprintf('#%s#is', $regex), (string) (false === empty($userAgent) ? $userAgent : $this->userAgent), $matches);
         // If positive match is found, store the results for debug.
         if ($match) {
             $this->matchingRegex = $regex;

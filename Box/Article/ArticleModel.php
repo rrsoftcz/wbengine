@@ -53,8 +53,9 @@ class ArticleModel extends ModelAbstract {
     {
         $sql = sprintf("SELECT a.*
                         FROM %s a
-                        WHERE  site_id = ? LIMIT 1;"
+                        WHERE  site_id = ?%s LIMIT 1;"
             ,S_TABLE_ARTICLES
+            ,\Wbengine\Content\ArticleVisibility::isSupported() ? ' AND hidden = 0' : ''
         );
 
 	    $article = ContentTranslations::overlayRow('article', Db::fetchObject($sql, array((int)$this->getSiteId($this))));
@@ -75,6 +76,10 @@ class ArticleModel extends ModelAbstract {
     Public function updateViews($id)
     {
         $id = (int)$id;
+        $application = method_exists($this->site, 'getParent') ? $this->site->getParent() : null;
+        if (is_object($application) && method_exists($application, 'getAnalyticsTracker')) {
+            $application->getAnalyticsTracker()->record($this->site->getSiteId(), 'article', $id);
+        }
         $settings = Config::getViewCounterSettings();
         $write = function ($count) use ($id) {
             Db::query(sprintf("UPDATE %s SET views = views + ? WHERE id = ?;", S_TABLE_ARTICLES), array((int)$count, $id));
