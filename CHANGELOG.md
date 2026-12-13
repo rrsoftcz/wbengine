@@ -12,6 +12,8 @@ reads this file to show its changelog page, so the structure is checked by a tes
 
 ## [Unreleased]
 
+## [6.8.0] - 2026-12-13
+
 ### Added
 
 - Discovery (`GET /api/v2`) reports how far back the analytics overview answers, `capabilities.analytics.retention_days` (the `analytics.retentionDays` setting, 31 to 365). A central administration offered fixed periods of up to 62 days, so on a site that keeps 31 days its 60 day preset failed, and on a site that keeps a year it could not show more than 62 days.
