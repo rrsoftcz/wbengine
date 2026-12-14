@@ -199,8 +199,14 @@ class ContentReadPathTest extends DbTestCase
     {
         $this->cache(false);
         $this->locale('cs');
-
-        $this->articleModel()->getArticleRow(true);
+        // A view of a client without a browser name (a bot to analytics) is not counted.
+        $agent = $_SERVER['HTTP_USER_AGENT'] ?? null;
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+        try {
+            $this->articleModel()->getArticleRow(true);
+        } finally {
+            if (null === $agent) { unset($_SERVER['HTTP_USER_AGENT']); } else { $_SERVER['HTTP_USER_AGENT'] = $agent; }
+        }
 
         $this->assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$this->article])['views']);
     }

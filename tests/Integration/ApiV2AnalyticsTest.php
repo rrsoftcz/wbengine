@@ -95,6 +95,7 @@ class ApiV2AnalyticsTest extends TestCase
         self::assertSame(200, $response['status']);
         self::assertSame([
             'timezone' => 'UTC',
+            'visitors' => false,
             'period' => ['from' => '2026-10-25', 'to' => '2026-10-27', 'granularity' => 'day', 'complete' => true],
             'totals' => ['page_views' => 5, 'article_views' => 3, 'box_appearances' => 4],
             'lifetime_totals' => ['page_views' => 90, 'article_views' => 123, 'box_appearances' => 40],
@@ -131,7 +132,7 @@ class ApiV2AnalyticsTest extends TestCase
     {
         Config::$config->analytics->retentionDays = 120;
         $data = (new V2(new Api()))->handle('GET', '/api/v2')['body']['data'];
-        self::assertSame(['read' => true, 'write' => false, 'retention_days' => 120], $data['capabilities']['analytics']);
+        self::assertSame(['read' => true, 'write' => false, 'retention_days' => 120, 'counting' => 'server'], $data['capabilities']['analytics']);
     }
 
     public function testTheRetentionWindowFollowsTheClockNotTheFixtureDates(): void

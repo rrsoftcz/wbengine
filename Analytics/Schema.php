@@ -10,6 +10,7 @@ use Wbengine\Db;
 final class Schema
 {
     private static ?bool $locale = null;
+    private static ?bool $visitors = null;
 
     /** True when both tables have the locale column. Probed once per process. */
     public static function hasLocale(): bool
@@ -27,10 +28,28 @@ final class Schema
         }
     }
 
+    /** True when migrations/6.9.0/014 is applied: daily visitors are counted. Probed once per process. */
+    public static function hasVisitors(): bool
+    {
+        if (null !== self::$visitors) { return self::$visitors; }
+        try {
+            // The column comes with the tables (same migration), and probing it first keeps a site without
+            // the migration free of "table does not exist" errors.
+            if (!is_array(Db::fetchAssoc("SHOW COLUMNS FROM cms_analytics_meta LIKE 'visitors'"))) { return self::$visitors = false; }
+            foreach (['cms_analytics_visitors', 'cms_analytics_seen', 'cms_analytics_salt'] as $table) {
+                if (!is_array(Db::fetchAssoc('SHOW COLUMNS FROM ' . $table . " LIKE 'day'"))) { return self::$visitors = false; }
+            }
+            return self::$visitors = true;
+        } catch (\Throwable) {
+            return self::$visitors = false;
+        }
+    }
+
     /** For tests and long running processes: probe again. */
     public static function reset(): void
     {
         self::$locale = null;
+        self::$visitors = null;
     }
 
     /** A locale as stored: "cs", "en", "pt_BR". Anything else is not recorded. */

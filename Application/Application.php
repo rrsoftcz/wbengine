@@ -938,13 +938,30 @@ class Application implements ComponentParentInterface, ResponseInterface
             return;
         }
         $this->_trackPublicPageView();
+        $tracker = $this->getAnalyticsTracker();
+        // Counting from the page: the finished HTML gets the snippet that reports the view once it is shown.
+        // It is added for every client alike, because the page cache shares the stored page with everyone.
+        $fromPage = $tracker->isPublicPage() && \Wbengine\Analytics\Counting::fromPage();
+        if ($fromPage) {
+            $mode = \Wbengine\Analytics\Counting::mode();
+            $injected = false;
+            ob_start(static function (string $buffer) use ($tracker, $mode, &$injected): string {
+                if ($injected || false === stripos($buffer, '</body>')) { return $buffer; }
+                $injected = true;
+                return \Wbengine\Analytics\Beacon::inject($buffer, $tracker->metadata(), $mode);
+            });
+        }
         if (Config::isDebugEnabled()) {
             $this->setEndtime(microtime(true));
             $this->setValue('debug', new Debug($this));
         }
         $this->_requestFinished = true;
         $this->getRenderer()->dispatch($this);
-        $this->getAnalyticsTracker()->flush();
+        if ($fromPage) {
+            ob_end_flush();
+        } elseif (\Wbengine\Analytics\Counting::onServer()) {
+            $tracker->flush(null, \Wbengine\Analytics\Counting::visitor($this->getRequestContext()));
+        }
     }
 
     private function _trackPublicPageView(): void
@@ -979,6 +996,10 @@ class Application implements ComponentParentInterface, ResponseInterface
         }
         $this->_handlingRequest = true;
         try {
+            if (\Wbengine\Analytics\Beacon::dispatch()) {
+                $this->_requestFinished = true;
+                return;
+            }
             if ($this->_dispatchRoutes()) {
                 return;
             }

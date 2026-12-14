@@ -802,6 +802,7 @@ Database updates for the API, applied by the operator and never by a web request
 | `6.1.0/011-integration-ip-restriction.sql` | allowed addresses and last used address of a key |
 | `6.2.0/012-article-hidden.sql` | the `hidden` flag of articles and an index on `cms_articles.site_id` |
 | `6.7.0/013-analytics-locale.sql` | the language of a view in the analytics tables (only for analytics) |
+| `6.9.0/014-analytics-visitors.sql` | daily visitors (only for analytics) |
 
 First-party aggregate analytics is opt-in. Before enabling it, apply
 [`migrations/4.0.0/006-analytics.sql`](migrations/4.0.0/006-analytics.sql),
@@ -812,16 +813,55 @@ measurement start date. Overview periods beginning earlier are marked incomplete
 so unmeasured days are not presented as confirmed zero views. `analytics:read` exposes the read-only
 `/api/v2/analytics/overview` endpoint to the private administration. The tables store
 daily counts and lifetime page/box totals; lifetime article counts remain in
-`cms_articles.views`. No visitor identifiers or individual request rows are stored.
+`cms_articles.views`. No visitor identifiers or individual request rows are kept: see daily visitors below.
 Run `vendor/bin/wbengine.php analytics:prune --config=/site/src/Config/Settings.json`
 regularly to remove at most 1000 expired daily rows per invocation. Lifetime totals
 are not pruned. Discovery (`GET /api/v2`) reports the retention as
 `capabilities.analytics.retention_days`, so a client offers only periods the site keeps.
 
-Every anonymous `GET` of a public HTML page is a view, whoever sends it. A health check
-or an uptime monitor that loads a page with `GET` every 30 seconds adds 2,880 views a
-day: let it send `HEAD` (the whole application still runs and the status is checked,
-but nothing is counted) or request a static file such as `/favicon.ico`.
+Every anonymous `GET` of a public HTML page is a view, unless the client declares itself as
+a bot. A health check or an uptime monitor that loads a page with `GET` every 30 seconds
+adds 2,880 views a day: let it send `HEAD` (the whole application still runs and the status
+is checked, but nothing is counted) or request a static file such as `/favicon.ico`.
+
+**Declared bots.** A client whose `User-Agent` names a search engine, SEO tool, AI agent,
+scanner, monitor or HTTP library, or that names no browser engine at all (an empty name,
+`Mozilla/5.0`, `Mozilla/5.0 (compatible)`), is not counted (`Analytics\Bots`). The page is
+built and cached for it as for anyone, so a bot that fills the page cache does not stop the
+counting of the people after it.
+
+**Where a view is counted** (`analytics.counting`):
+
+* `server` (default): while the page is built or served from the page cache.
+* `script`: the page reports its own view once it is shown. Before `</body>` the page gets
+  `<script src="/_wbe/count.js" data-wbe-count="TOKEN" defer></script>`; the script (about
+  20 lines, cached for a day) waits until the page is visible and not prerendered, then sends
+  the token with `navigator.sendBeacon` to `POST /_wbe/count/`. Clients that only download
+  the HTML, most scrapers, are never counted. Nothing blocks rendering, no cookie is set and
+  no third party is involved. A `Content-Security-Policy` needs `script-src 'self'` and
+  `connect-src 'self'`.
+* `image`: for a site without scripts (`script-src 'none'`), the page gets
+  `<img src="/_wbe/count/?t=TOKEN" alt="" width="1" height="1" hidden>`, and the browser
+  loading it is the view. Scrapers that load no images are not counted; a few bots load
+  images, so this is slightly less exact than `script`.
+
+The token names the page, its articles and boxes, never the request, so a page in the page
+cache carries a valid one. It is signed with `analytics.signingKey` (at least 32 characters)
+or, without it, with a key derived from the database credentials: a forged or changed token
+is ignored. While `counting` is `server`, `/_wbe/count/` and `/_wbe/count.js` do not exist.
+The endpoint ends with a slash because the usual WBengine rewrite adds one with a `301`, and a
+redirected `POST` loses its body; `/_wbe/count` is accepted too, for a server without that rewrite.
+Article views in `cms_articles.views` follow the same rule.
+
+**Daily visitors** (migration `6.9.0/014-analytics-visitors.sql`). Each counted view also
+counts its visitor once a day, under the language of the visitor's first page that day. A
+visitor is a one-way fingerprint of the client address (read with `http.trustedProxies`, so
+configure them behind a proxy) and the browser name, keyed with a random secret of the day.
+The first view of a new day deletes the secrets and fingerprints of the days before, so a
+visitor can never be recognised again, on another day or by anyone with the database; only
+the daily numbers stay. No cookie and nothing in the browser. People behind one address with
+the same browser count as one, a phone that changes its address during the day can count
+twice. Weeks and months add up their days.
 
 ### MCP server
 
@@ -946,7 +986,7 @@ In the skeleton's container the binary is `vendor/bin/wbengine.php` in `/var/www
 | `http` | `trustedProxies` (addresses or CIDR ranges of reverse proxies) and `forwardedHeaders` (`x-forwarded-for`, `x-forwarded-proto`). Both default to empty: forwarded headers are never trusted unless listed |
 | `recaptcha` | `secretKey` for the login form. Empty means captcha checks fail closed. `WBENGINE_RECAPTCHA_SECRET` overrides it |
 | `apiV2` | `enabled` (default `false`) switches on `/api/v2`; `imageDirectory` is the directory for uploaded images (`WBENGINE_IMAGE_DIR` overrides it) |
-| `analytics` | `enabled` (default `false`), `timezone` (default `UTC`), `retentionDays` (default `62`, allowed 31 to 365). Identity-free daily aggregates, needs migration `4.0.0/006-analytics.sql` |
+| `analytics` | `enabled` (default `false`), `timezone` (default `UTC`), `retentionDays` (default `62`, allowed 31 to 365), `counting` (`server` default, `script` or `image`), `signingKey` (optional, at least 32 characters). Identity-free daily aggregates, needs migration `4.0.0/006-analytics.sql`; daily visitors need `6.9.0/014-analytics-visitors.sql` |
 | `seo` | `allowIndexing` (default `true`), `disallow` and `sitemapExclude` (lists of paths starting with `/`) for `Seo\Crawlers`, see [robots.txt and sitemap.xml](#robotstxt-and-sitemapxml) |
 | `audit` | `retentionDays` (default `365`, allowed 30 to 3650) for `cms_api_audit` and `cms_api_changes`, `revisionRetentionDays` (default `365`, allowed 30 to 3650) for `cms_api_revisions`. Applied by `audit:prune` |
 
@@ -1134,6 +1174,13 @@ Use `PHP_VERSION=8.3 docker compose build` (and `docker compose run --rm php com
 The integration tests create their tables from `tests/schema.sql`. They are skipped when the database is not reachable. For new installations use the `utf8mb4` connection charset: the older `utf8` alias is three bytes per character and cannot carry emoji.
 
 ## Upgrading
+
+### From 6.8 to 6.9
+
+* Declared bots are no longer counted, with any `analytics.counting`. Expect lower numbers from the update on.
+* A site that uses analytics applies `migrations/6.9.0/014-analytics-visitors.sql` (safe to rerun) to count daily visitors. Without it nothing breaks: views are counted as before and the overview has `visitors: false`. `doctor` reports the migration when analytics is enabled.
+* Optional: set `analytics.counting` to `script` (or `image` for a site without scripts) to count only clients that show the page. Check the site's `Content-Security-Policy`, and that nothing else answers `/_wbe/`. The page needs a `</body>`.
+* Behind a reverse proxy set `http.trustedProxies` and `http.forwardedHeaders` (`x-forwarded-for`), or every visitor has the address of the proxy and the daily visitors are far too low.
 
 ### From 6.6 to 6.7
 

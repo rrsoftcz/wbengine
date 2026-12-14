@@ -66,10 +66,15 @@ class ApplicationLifecycleHttpTest extends DbTestCase
         rmdir($dir);
     }
 
-    private function request(string $path, array $headers = [], string $method = 'GET'): array
+    private const BROWSER = 'User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+
+    /** A request of a browser, unless the headers name another client: a client without a name is a bot to analytics. */
+    private function request(string $path, array $headers = [], string $method = 'GET', ?string $content = null): array
     {
-        $context = stream_context_create(['http' => ['timeout' => 3, 'ignore_errors' => true, 'follow_location' => 0, 'method' => $method,
-            'header' => implode("\r\n", $headers)]]);
+        if (!preg_grep('/^User-Agent:/i', $headers)) { $headers[] = self::BROWSER; }
+        $options = ['timeout' => 3, 'ignore_errors' => true, 'follow_location' => 0, 'method' => $method, 'header' => implode("\r\n", $headers)];
+        if (null !== $content) { $options['content'] = $content; }
+        $context = stream_context_create(['http' => $options]);
         $stream = @fopen($this->origin . $path, 'r', false, $context);
         if (!is_resource($stream)) {
             $this->fail('HTTP fixture request failed: ' . $path . "\n" . (error_get_last()['message'] ?? 'unknown') . "\nServer log:\n" . file_get_contents($this->dir . '/server.log'));
@@ -355,17 +360,136 @@ class ApplicationLifecycleHttpTest extends DbTestCase
             $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box));
             $this->assertSame(2, (int) Db::fetchAssoc('SELECT SUM(views) AS v FROM cms_analytics_totals WHERE entity_type = ? AND entity_id = ?', ['box', $box])['v']);
             $this->assertSame(2, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+            $this->assertSame(1, $this->visitors(), 'the same browser twice is one visitor of the day');
         } finally {
-            Db::query('DROP TABLE IF EXISTS cms_analytics_daily, cms_analytics_totals, cms_analytics_meta');
+            Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
+            Db::query('DELETE FROM cms_articles WHERE title = ?', ['Counted']);
         }
     }
 
+    /** A declared bot is not counted, and the page it put in the cache still counts the people after it. */
+    public function testAnalyticsSkipsADeclaredBotWithoutBreakingTheCachedPage(): void
+    {
+        $this->configureAnalytics('server');
+        $this->createAnalyticsTables();
+        try {
+            [$site, $article, $box] = $this->analyticsFixture();
+            $bot = 'User-Agent: Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)';
+            $miss = $this->request('/page/', ['X-Lifecycle-Mode: analytics', $bot]);
+            $this->assertSame('MISS-STORED', $miss['x-wbengine-cache'] ?? null);
+            $this->assertSame(['page' => 0, 'article' => 0, 'box' => 0], $this->dailyViews($site, $article, $box));
+            $this->assertSame(0, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+            $this->assertSame(0, $this->visitors());
+
+            $this->request('/page/', ['X-Lifecycle-Mode: analytics', 'User-Agent: python-requests/2.32']);
+            $hit = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame('HIT', $hit['x-wbengine-cache'] ?? null);
+            $this->assertSame(['page' => 1, 'article' => 1, 'box' => 1], $this->dailyViews($site, $article, $box));
+            $this->assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+            $this->assertSame(1, $this->visitors());
+            $this->assertSame(404, (int) substr($this->request('/_wbe/count/', [], 'POST', 'x')['status'], 9, 3), 'no counting endpoint while counting on the server');
+        } finally {
+            Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
+            Db::query('DELETE FROM cms_articles WHERE title = ?', ['Counted']);
+        }
+    }
+
+    /** Counting from the page: the page carries a signed token, and only the browser's report counts. */
+    public function testScriptCountingCountsTheBrowserReportOnly(): void
+    {
+        $this->configureAnalytics('script');
+        file_put_contents($this->dir . '/app/View/site.tpl', '<html><body>layout[{$central|raw}]</body></html>');
+        $this->createAnalyticsTables();
+        try {
+            [$site, $article, $box] = $this->analyticsFixture();
+            $miss = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame('MISS-STORED', $miss['x-wbengine-cache'] ?? null);
+            $this->assertMatchesRegularExpression('#^<html><body>layout\[article:Counted\]<script src="/_wbe/count\.js" data-wbe-count="([A-Za-z0-9_-]+\.[A-Za-z0-9_-]+)" defer></script></body></html>$#', $miss['body']);
+            preg_match('/data-wbe-count="([^"]+)"/', $miss['body'], $match);
+            $token = $match[1];
+            $hit = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame('HIT', $hit['x-wbengine-cache'] ?? null);
+            $this->assertSame($miss['body'], $hit['body'], 'the cached page carries the same token');
+            $this->assertSame(['page' => 0, 'article' => 0, 'box' => 0], $this->dailyViews($site, $article, $box), 'downloading the page counts nothing');
+            $this->assertSame(0, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+
+            $script = $this->request('/_wbe/count.js');
+            $this->assertStringContainsString('navigator.sendBeacon', $script['body']);
+            $this->assertStringStartsWith('text/javascript', $script['content-type'] ?? '');
+
+            $report = $this->request('/_wbe/count/', ['Content-Type: text/plain;charset=UTF-8'], 'POST', $token);
+            $this->assertStringContainsString('204', $report['status']);
+            // Without the slash too, for a server that does not add one.
+            $this->request('/_wbe/count', ['Content-Type: text/plain;charset=UTF-8'], 'POST', $token);
+            $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box));
+            $this->assertSame(2, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+            $this->assertSame(1, $this->visitors());
+
+            $this->request('/_wbe/count/', ['User-Agent: Mozilla/5.0 (compatible; bingbot/2.0)'], 'POST', $token);
+            $this->request('/_wbe/count/', [], 'POST', substr($token, 0, -2) . 'AA');
+            $this->request('/_wbe/count/', [], 'POST', 'not-a-token');
+            $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box), 'bots and forged tokens count nothing');
+
+            $this->request('/_wbe/count/', ['User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'], 'POST', $token);
+            $this->assertSame(2, $this->visitors(), 'another browser is another visitor');
+        } finally {
+            Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
+            Db::query('DELETE FROM cms_articles WHERE title = ?', ['Counted']);
+        }
+    }
+
+    /** Counting by image, for a site without scripts: the browser loads the image, the answer is a GIF. */
+    public function testImageCountingCountsTheImageRequest(): void
+    {
+        $this->configureAnalytics('image');
+        file_put_contents($this->dir . '/app/View/site.tpl', '<html><body>layout[{$central|raw}]</body></html>');
+        $this->createAnalyticsTables();
+        try {
+            [$site, $article, $box] = $this->analyticsFixture();
+            $page = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame(1, preg_match('#<img src="(/_wbe/count/\?t=[A-Za-z0-9_.-]+)" alt="" width="1" height="1" hidden></body>#', $page['body'], $match), $page['body']);
+            $this->assertSame(['page' => 0, 'article' => 0, 'box' => 0], $this->dailyViews($site, $article, $box));
+            $image = $this->request($match[1]);
+            $this->assertSame('image/gif', $image['content-type'] ?? null);
+            $this->assertSame('no-store', $image['cache-control'] ?? null);
+            $this->assertSame(['page' => 1, 'article' => 1, 'box' => 1], $this->dailyViews($site, $article, $box));
+            $this->assertSame(1, $this->visitors());
+        } finally {
+            Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
+            Db::query('DELETE FROM cms_articles WHERE title = ?', ['Counted']);
+        }
+    }
+
+    private function configureAnalytics(string $counting): void
+    {
+        $path = $this->dir . '/app/Config/Settings.json';
+        $config = json_decode(file_get_contents($path), true);
+        $config['analytics'] = ['enabled' => true, 'timezone' => 'UTC', 'counting' => $counting];
+        file_put_contents($path, json_encode($config));
+    }
+
+    /** The page with the probe box, and a published article on it: [site, article, box]. */
+    private function analyticsFixture(): array
+    {
+        $site = (int) Db::fetchAssoc('SELECT site_id FROM cms_sites WHERE link = ?', ['/page/'])['site_id'];
+        $box = (int) Db::fetchAssoc('SELECT id FROM cms_boxes WHERE module = ?', ['Probe'])['id'];
+        $article = Db::insert('cms_articles', ['site_id' => $site, 'title' => 'Counted', 'views' => 0, 'published' => 1]);
+        return [$site, (int) $article, $box];
+    }
+
+    private function visitors(): int
+    {
+        return (int) Db::fetchAssoc('SELECT COALESCE(SUM(visitors), 0) AS v FROM cms_analytics_visitors')['v'];
+    }
+
+    private const ANALYTICS_TABLES = 'cms_analytics_daily, cms_analytics_totals, cms_analytics_meta, cms_analytics_visitors, cms_analytics_seen, cms_analytics_salt';
+
     private function createAnalyticsTables(): void
     {
-        Db::query('DROP TABLE IF EXISTS cms_analytics_daily, cms_analytics_totals, cms_analytics_meta');
+        Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
         $migrations = dirname(__DIR__, 2) . '/migrations';
         $connection = Db::getConnection();
-        foreach (['/4.0.0/006-analytics.sql', '/6.7.0/013-analytics-locale.sql'] as $file) {
+        foreach (['/4.0.0/006-analytics.sql', '/6.7.0/013-analytics-locale.sql', '/6.9.0/014-analytics-visitors.sql'] as $file) {
             // The locale migration uses PREPARE, which the prepared statement protocol refuses.
             $connection->multi_query(file_get_contents($migrations . $file));
             do { if ($result = $connection->store_result()) { $result->free(); } } while ($connection->more_results() && $connection->next_result());
