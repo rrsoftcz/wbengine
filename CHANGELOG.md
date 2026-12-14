@@ -12,6 +12,8 @@ reads this file to show its changelog page, so the structure is checked by a tes
 
 ## [Unreleased]
 
+## [6.9.0] - 2026-12-14
+
 ### Added
 
 - Daily visitors in analytics, without cookies and without keeping who visited. A visitor is a one-way fingerprint of the client address and browser name, keyed with a random secret of the day; when a day begins, the secrets and fingerprints of the days before are deleted, so only the daily numbers stay. The overview (`/api/v2/analytics/overview`) reports `visitors` in the totals, the series, per language and since measuring began; weeks and months add up their days. Needs migration `6.9.0/014-analytics-visitors.sql`, which `doctor` checks.
