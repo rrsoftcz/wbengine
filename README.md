@@ -836,19 +836,21 @@ counting of the people after it.
 * `script`: the page reports its own view once it is shown. Before `</body>` the page gets
   `<script src="/_wbe/count.js" data-wbe-count="TOKEN" defer></script>`; the script (about
   20 lines, cached for a day) waits until the page is visible and not prerendered, then sends
-  the token with `navigator.sendBeacon` to `POST /_wbe/count`. Clients that only download
+  the token with `navigator.sendBeacon` to `POST /_wbe/count/`. Clients that only download
   the HTML, most scrapers, are never counted. Nothing blocks rendering, no cookie is set and
   no third party is involved. A `Content-Security-Policy` needs `script-src 'self'` and
   `connect-src 'self'`.
 * `image`: for a site without scripts (`script-src 'none'`), the page gets
-  `<img src="/_wbe/count?t=TOKEN" alt="" width="1" height="1" hidden>`, and the browser
+  `<img src="/_wbe/count/?t=TOKEN" alt="" width="1" height="1" hidden>`, and the browser
   loading it is the view. Scrapers that load no images are not counted; a few bots load
   images, so this is slightly less exact than `script`.
 
 The token names the page, its articles and boxes, never the request, so a page in the page
 cache carries a valid one. It is signed with `analytics.signingKey` (at least 32 characters)
 or, without it, with a key derived from the database credentials: a forged or changed token
-is ignored. While `counting` is `server`, `/_wbe/count` and `/_wbe/count.js` do not exist.
+is ignored. While `counting` is `server`, `/_wbe/count/` and `/_wbe/count.js` do not exist.
+The endpoint ends with a slash because the usual WBengine rewrite adds one with a `301`, and a
+redirected `POST` loses its body; `/_wbe/count` is accepted too, for a server without that rewrite.
 Article views in `cms_articles.views` follow the same rule.
 
 **Daily visitors** (migration `6.9.0/014-analytics-visitors.sql`). Each counted view also

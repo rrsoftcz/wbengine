@@ -55,7 +55,7 @@ final class BeaconTest extends TestCase
     {
         $html = Beacon::inject("<html><body><p>&lt;/body&gt;</p></BODY>\n</html>", $this->events, 'script');
         self::assertMatchesRegularExpression('#^<html><body><p>&lt;/body&gt;</p><script src="/_wbe/count\.js" data-wbe-count="[^"]+" defer></script></BODY>\n</html>$#', $html);
-        self::assertMatchesRegularExpression('#<img src="/_wbe/count\?t=[^"]+" alt="" width="1" height="1" hidden></body>$#', Beacon::inject('<body></body>', $this->events, 'image'));
+        self::assertMatchesRegularExpression('#<img src="/_wbe/count/\?t=[^"]+" alt="" width="1" height="1" hidden></body>$#', Beacon::inject('<body></body>', $this->events, 'image'));
         self::assertSame('<p>fragment</p>', Beacon::inject('<p>fragment</p>', $this->events, 'script'));
     }
 

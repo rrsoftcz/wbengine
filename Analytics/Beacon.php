@@ -12,7 +12,8 @@ use Wbengine\Config;
  */
 final class Beacon
 {
-    public const PATH = '/_wbe/count';
+    /** With the slash: the usual WBengine rewrite adds one with a 301, which turns a POST into a GET without its body. */
+    public const PATH = '/_wbe/count/';
     public const SCRIPT_PATH = '/_wbe/count.js';
     private const MAX_TOKEN = 6000;
     private const TYPES = ['page' => 'p', 'article' => 'a', 'box' => 'b'];
@@ -26,7 +27,7 @@ final class Beacon
     if (!t || !navigator.sendBeacon) { return; }
     function send() {
         if (document.prerendering || document.visibilityState !== 'visible') { return false; }
-        navigator.sendBeacon('/_wbe/count', t);
+        navigator.sendBeacon('/_wbe/count/', t);
         return true;
     }
     function wait() {
@@ -100,6 +101,7 @@ JS;
     public static function dispatch(): bool
     {
         $path = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? ''), PHP_URL_PATH);
+        if ('/_wbe/count' === $path) { $path = self::PATH; }
         if ((self::PATH !== $path && self::SCRIPT_PATH !== $path) || !Counting::fromPage()) { return false; }
         $method = $_SERVER['REQUEST_METHOD'] ?? '';
         header('X-Robots-Tag: noindex', true);

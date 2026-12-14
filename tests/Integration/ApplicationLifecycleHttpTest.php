@@ -387,7 +387,7 @@ class ApplicationLifecycleHttpTest extends DbTestCase
             $this->assertSame(['page' => 1, 'article' => 1, 'box' => 1], $this->dailyViews($site, $article, $box));
             $this->assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
             $this->assertSame(1, $this->visitors());
-            $this->assertSame(404, (int) substr($this->request('/_wbe/count', [], 'POST', 'x')['status'], 9, 3), 'no counting endpoint while counting on the server');
+            $this->assertSame(404, (int) substr($this->request('/_wbe/count/', [], 'POST', 'x')['status'], 9, 3), 'no counting endpoint while counting on the server');
         } finally {
             Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
             Db::query('DELETE FROM cms_articles WHERE title = ?', ['Counted']);
@@ -417,19 +417,20 @@ class ApplicationLifecycleHttpTest extends DbTestCase
             $this->assertStringContainsString('navigator.sendBeacon', $script['body']);
             $this->assertStringStartsWith('text/javascript', $script['content-type'] ?? '');
 
-            $report = $this->request('/_wbe/count', ['Content-Type: text/plain;charset=UTF-8'], 'POST', $token);
+            $report = $this->request('/_wbe/count/', ['Content-Type: text/plain;charset=UTF-8'], 'POST', $token);
             $this->assertStringContainsString('204', $report['status']);
+            // Without the slash too, for a server that does not add one.
             $this->request('/_wbe/count', ['Content-Type: text/plain;charset=UTF-8'], 'POST', $token);
             $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box));
             $this->assertSame(2, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
             $this->assertSame(1, $this->visitors());
 
-            $this->request('/_wbe/count', ['User-Agent: Mozilla/5.0 (compatible; bingbot/2.0)'], 'POST', $token);
-            $this->request('/_wbe/count', [], 'POST', substr($token, 0, -2) . 'AA');
-            $this->request('/_wbe/count', [], 'POST', 'not-a-token');
+            $this->request('/_wbe/count/', ['User-Agent: Mozilla/5.0 (compatible; bingbot/2.0)'], 'POST', $token);
+            $this->request('/_wbe/count/', [], 'POST', substr($token, 0, -2) . 'AA');
+            $this->request('/_wbe/count/', [], 'POST', 'not-a-token');
             $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box), 'bots and forged tokens count nothing');
 
-            $this->request('/_wbe/count', ['User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'], 'POST', $token);
+            $this->request('/_wbe/count/', ['User-Agent: Mozilla/5.0 (Macintosh; Intel Mac OS X 14_0) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'], 'POST', $token);
             $this->assertSame(2, $this->visitors(), 'another browser is another visitor');
         } finally {
             Db::query('DROP TABLE IF EXISTS ' . self::ANALYTICS_TABLES);
@@ -446,7 +447,7 @@ class ApplicationLifecycleHttpTest extends DbTestCase
         try {
             [$site, $article, $box] = $this->analyticsFixture();
             $page = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
-            $this->assertSame(1, preg_match('#<img src="(/_wbe/count\?t=[A-Za-z0-9_.-]+)" alt="" width="1" height="1" hidden></body>#', $page['body'], $match), $page['body']);
+            $this->assertSame(1, preg_match('#<img src="(/_wbe/count/\?t=[A-Za-z0-9_.-]+)" alt="" width="1" height="1" hidden></body>#', $page['body'], $match), $page['body']);
             $this->assertSame(['page' => 0, 'article' => 0, 'box' => 0], $this->dailyViews($site, $article, $box));
             $image = $this->request($match[1]);
             $this->assertSame('image/gif', $image['content-type'] ?? null);
