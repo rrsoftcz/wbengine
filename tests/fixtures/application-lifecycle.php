@@ -11,6 +11,11 @@ namespace LifecycleFixture\Box\Central {
                 (new \Wbengine\Api())->toJson(['legacy_api' => true]);
             });
             $app = $this->getParent()->getParent()->getParent();
+            if (($_SERVER['HTTP_X_LIFECYCLE_MODE'] ?? '') === 'analytics') {
+                // The bundled article box reads its row this way: the real view path.
+                $article = (new \Wbengine\Box\Article\ArticleModel($this))->getArticleRow(true);
+                return 'article:' . ($article->title ?? 'none');
+            }
             if (($_SERVER['HTTP_X_LIFECYCLE_MODE'] ?? '') === 'display-box') {
                 $app->display('box-display');
                 return 'after-nested-display';

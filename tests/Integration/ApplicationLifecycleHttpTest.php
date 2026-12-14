@@ -329,6 +329,59 @@ class ApplicationLifecycleHttpTest extends DbTestCase
         $this->assertSame(['legacy_api' => true], json_decode($response['body'], true));
     }
 
+    /**
+     * The boxes and the article run while the CMS initializes, before the page is confirmed as a
+     * public HTML response. Their counts must still be kept, on the render and on a cached hit.
+     */
+    public function testAnalyticsCountsTheBoxAndArticleOfARenderedAndACachedPage(): void
+    {
+        $path = $this->dir . '/app/Config/Settings.json';
+        $config = json_decode(file_get_contents($path), true);
+        $config['analytics'] = ['enabled' => true, 'timezone' => 'UTC'];
+        file_put_contents($path, json_encode($config));
+        $this->createAnalyticsTables();
+        try {
+            $site = (int) Db::fetchAssoc('SELECT site_id FROM cms_sites WHERE link = ?', ['/page/'])['site_id'];
+            $box = (int) Db::fetchAssoc('SELECT id FROM cms_boxes WHERE module = ?', ['Probe'])['id'];
+            $article = Db::insert('cms_articles', ['site_id' => $site, 'title' => 'Counted', 'views' => 0, 'published' => 1]);
+
+            $miss = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame('layout[article:Counted]|none', $miss['body']);
+            $this->assertSame('MISS-STORED', $miss['x-wbengine-cache'] ?? null);
+            $this->assertSame(['page' => 1, 'article' => 1, 'box' => 1], $this->dailyViews($site, $article, $box));
+
+            $hit = $this->request('/page/', ['X-Lifecycle-Mode: analytics']);
+            $this->assertSame('HIT', $hit['x-wbengine-cache'] ?? null);
+            $this->assertSame(['page' => 2, 'article' => 2, 'box' => 2], $this->dailyViews($site, $article, $box));
+            $this->assertSame(2, (int) Db::fetchAssoc('SELECT SUM(views) AS v FROM cms_analytics_totals WHERE entity_type = ? AND entity_id = ?', ['box', $box])['v']);
+            $this->assertSame(2, (int) Db::fetchAssoc('SELECT views FROM cms_articles WHERE id = ?', [$article])['views']);
+        } finally {
+            Db::query('DROP TABLE IF EXISTS cms_analytics_daily, cms_analytics_totals, cms_analytics_meta');
+        }
+    }
+
+    private function createAnalyticsTables(): void
+    {
+        Db::query('DROP TABLE IF EXISTS cms_analytics_daily, cms_analytics_totals, cms_analytics_meta');
+        $migrations = dirname(__DIR__, 2) . '/migrations';
+        $connection = Db::getConnection();
+        foreach (['/4.0.0/006-analytics.sql', '/6.7.0/013-analytics-locale.sql'] as $file) {
+            // The locale migration uses PREPARE, which the prepared statement protocol refuses.
+            $connection->multi_query(file_get_contents($migrations . $file));
+            do { if ($result = $connection->store_result()) { $result->free(); } } while ($connection->more_results() && $connection->next_result());
+        }
+        \Wbengine\Analytics\Schema::reset();
+    }
+
+    private function dailyViews(int $site, int $article, int $box): array
+    {
+        $views = [];
+        foreach (['page' => $site, 'article' => $article, 'box' => $box] as $type => $id) {
+            $views[$type] = (int) Db::fetchAssoc('SELECT COALESCE(SUM(views), 0) AS v FROM cms_analytics_daily WHERE site_id = ? AND entity_type = ? AND entity_id = ?', [$site, $type, $id])['v'];
+        }
+        return $views;
+    }
+
     public function testPageWithoutSectionsStillRenders(): void
     {
         Db::query('DELETE FROM cms_boxes');

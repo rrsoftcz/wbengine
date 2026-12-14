@@ -15,19 +15,35 @@ class Tracker
     private bool $flushed = false;
     private ?int $publicSiteId = null;
     private string $locale = '';
+    /** Articles and boxes seen before the page was confirmed: [site, type, id] in order. */
+    private array $pending = [];
 
-    /** Begin counting only after the application confirms an anonymous public HTML response. */
+    /**
+     * Begin counting only after the application confirms an anonymous public HTML response.
+     * The boxes and articles of the page run while the CMS initializes, before this confirmation,
+     * so what they recorded is held until now and counted only when it belongs to the confirmed page.
+     */
     public function beginPublicPage(int $siteId, string $locale = ''): void
     {
         if ($this->flushed || $siteId < 1) { return; }
         $this->publicSiteId = $siteId;
         $this->locale = Schema::cleanLocale($locale);
         $this->record($siteId, 'page', $siteId);
+        $pending = $this->pending;
+        $this->pending = [];
+        foreach ($pending as [$pendingSite, $type, $entityId]) { $this->record($pendingSite, $type, $entityId); }
     }
 
     public function record(int $siteId, string $type, int $entityId): void
     {
-        if ($this->flushed || null === $this->publicSiteId || $siteId !== $this->publicSiteId || $siteId < 1 || $entityId < 1 || !in_array($type, ['page', 'article', 'box'], true)) { return; }
+        if ($this->flushed || $siteId < 1 || $entityId < 1 || !in_array($type, ['page', 'article', 'box'], true)) { return; }
+        if (null === $this->publicSiteId) {
+            // Not confirmed yet (and maybe never: a private, logged in or failed response). A page is
+            // only ever recorded by beginPublicPage, and nothing held here is stored without it.
+            if ('page' !== $type && count($this->pending) < self::MAX_EVENTS) { $this->pending[] = [$siteId, $type, $entityId]; }
+            return;
+        }
+        if ($siteId !== $this->publicSiteId) { return; }
         try { if (!Config::getAnalyticsSettings()['enabled']) { return; } }
         catch (\Throwable) { $this->logFailure(); return; }
         $key = $siteId . ':' . $type . ':' . $entityId;

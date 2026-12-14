@@ -51,20 +51,40 @@ class AnalyticsTrackerTest extends TestCase
         self::assertSame('2026-10-27', Db::fetchAssoc('SELECT tracking_started_on FROM cms_analytics_meta WHERE id = 1')['tracking_started_on']);
     }
 
-    public function testArticleAndBoxEventsAreIgnoredUntilPublicPageIsConfirmed(): void
+    /** The application order: the boxes and the article run during initialization, the page is confirmed after. */
+    public function testArticleAndBoxEventsBeforeConfirmationAreHeldAndCountedOnceThePageIsConfirmed(): void
     {
         $tracker = new Tracker();
         $tracker->record(7, 'article', 41);
         $tracker->record(7, 'box', 82);
-        self::assertSame([], $tracker->metadata());
+        $tracker->record(7, 'box', 82);
+        $tracker->record(9, 'box', 90);
+        self::assertSame([], $tracker->metadata(), 'nothing is counted before the page is confirmed');
 
         $tracker->beginPublicPage(7);
-        $tracker->record(7, 'article', 41);
-        $tracker->record(7, 'box', 82);
+        $tracker->record(7, 'box', 83);
+        self::assertSame('page', $tracker->metadata()[0]['entity_type'], 'the page leads the cached metadata');
         $tracker->flush(new \DateTimeImmutable('2026-10-27 10:00:00', new \DateTimeZone('UTC')));
 
+        self::assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_analytics_daily WHERE day = ? AND entity_type = ?', ['2026-10-27', 'page'])['views']);
         self::assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_analytics_daily WHERE day = ? AND entity_type = ?', ['2026-10-27', 'article'])['views']);
-        self::assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_analytics_daily WHERE day = ? AND entity_type = ?', ['2026-10-27', 'box'])['views']);
+        self::assertSame(2, (int) Db::fetchAssoc('SELECT views FROM cms_analytics_daily WHERE day = ? AND entity_type = ? AND entity_id = ?', ['2026-10-27', 'box', 82])['views']);
+        self::assertSame(1, (int) Db::fetchAssoc('SELECT views FROM cms_analytics_daily WHERE day = ? AND entity_type = ? AND entity_id = ?', ['2026-10-27', 'box', 83])['views']);
+        self::assertSame(0, (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM cms_analytics_daily WHERE site_id = ?', [9])['n'], 'another site is never adopted');
+    }
+
+    /** A logged in, private, failed or non HTML response is never confirmed: what its boxes recorded is dropped. */
+    public function testEventsOfAPageThatIsNeverConfirmedAreNotStored(): void
+    {
+        $tracker = new Tracker();
+        $tracker->record(7, 'article', 41);
+        $tracker->record(7, 'box', 82);
+        $tracker->record(7, 'page', 7);
+        $tracker->flush(new \DateTimeImmutable('2026-10-27 10:00:00', new \DateTimeZone('UTC')));
+
+        self::assertSame([], $tracker->metadata());
+        self::assertSame(0, (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM cms_analytics_daily')['n']);
+        self::assertSame(0, (int) Db::fetchAssoc('SELECT COUNT(*) AS n FROM cms_analytics_meta')['n']);
     }
 
     public function testCachedPageHitReplaysArticleAndBoxCountsIncludingLegacyArticleLifetime(): void

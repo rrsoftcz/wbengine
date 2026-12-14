@@ -127,6 +127,25 @@ class ApiV2AnalyticsTest extends TestCase
         }
     }
 
+    public function testDiscoveryTellsHowFarBackTheOverviewAnswers(): void
+    {
+        Config::$config->analytics->retentionDays = 120;
+        $data = (new V2(new Api()))->handle('GET', '/api/v2')['body']['data'];
+        self::assertSame(['read' => true, 'write' => false, 'retention_days' => 120], $data['capabilities']['analytics']);
+    }
+
+    public function testTheRetentionWindowFollowsTheClockNotTheFixtureDates(): void
+    {
+        $model = new Model();
+        $issued = $model->provision(11, 'Analytics reader', ['discovery:read', 'analytics:read']);
+        $late = new \Wbengine\Analytics\Overview(new \DateTimeImmutable('2027-03-01 12:00:00', new \DateTimeZone('UTC')));
+        $api = new V2(new Api(), $model, null, new Limiter(sys_get_temp_dir() . '/analytics-v2-' . bin2hex(random_bytes(8))), null, $late);
+        $response = $api->handle('GET', '/api/v2/analytics/overview', 'Bearer ' . $issued['key'], true, null, '', ['from' => '2026-10-25', 'to' => '2026-10-27', 'granularity' => 'day']);
+        self::assertSame(400, $response['status'], 'outside the 62 days before 2027-03-01');
+        self::assertSame('invalid_period', $response['body']['error']['code']);
+        self::assertSame(200, $this->api($model)->handle('GET', '/api/v2/analytics/overview', 'Bearer ' . $issued['key'], true, null, '', ['from' => '2026-10-25', 'to' => '2026-10-27', 'granularity' => 'day'])['status']);
+    }
+
     public function testOverviewMarksDatesBeforeFirstMeasurementIncomplete(): void
     {
         Db::query('UPDATE cms_analytics_meta SET tracking_started_on = ? WHERE id = 1', ['2026-10-26']);
@@ -142,6 +161,8 @@ class ApiV2AnalyticsTest extends TestCase
 
     private function api(Model $model): V2
     {
-        return new V2(new Api(), $model, null, new Limiter(sys_get_temp_dir() . '/analytics-v2-' . bin2hex(random_bytes(8))));
+        // A fixed clock: the retention window is relative to today, and the fixture days must stay inside it.
+        $overview = new \Wbengine\Analytics\Overview(new \DateTimeImmutable('2026-10-28 12:00:00', new \DateTimeZone('UTC')));
+        return new V2(new Api(), $model, null, new Limiter(sys_get_temp_dir() . '/analytics-v2-' . bin2hex(random_bytes(8))), null, $overview);
     }
 }
