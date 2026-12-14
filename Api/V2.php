@@ -251,7 +251,9 @@ class V2 extends WbengineRestapiAbstract implements WbengineRestapiInterface
         $resources['users'] = ['read' => true, 'write' => true];
         $resources['cache'] = ['read' => false, 'write' => true];
         $resources['config'] = ['read' => true, 'write' => false];
-        $resources['analytics'] = ['read' => \Wbengine\Config::getAnalyticsSettings()['enabled'], 'write' => false];
+        $analytics = \Wbengine\Config::getAnalyticsSettings();
+        // retention_days: how far back the overview answers, so a client offers only periods the site keeps.
+        $resources['analytics'] = ['read' => $analytics['enabled'], 'write' => false, 'retention_days' => $analytics['retentionDays']];
         return ['api_version' => '2.0', 'capabilities' => $resources, 'box_types' => $this->getContentModel()->boxTypes(), 'i18n' => ['default' => \Wbengine\I18n::translator()->getDefaultLocale(), 'locales' => array_values(\Wbengine\I18n::locales())], 'authentication' => ['type' => 'integration_bearer', 'https_required' => true], 'pagination' => ['type' => 'page', 'default_per_page' => 25, 'max_per_page' => 100], 'search' => ['resources' => ['pages', 'boxes', 'articles'], 'max_length' => 100]];
     }
 

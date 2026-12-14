@@ -10,6 +10,9 @@ use Wbengine\Api\V2\Problem;
 /** Read-only aggregation for the first-party analytics API. */
 class Overview
 {
+    /** @param DateTimeImmutable|null $now The current moment, for tests: the retention window is relative to it. */
+    public function __construct(private ?DateTimeImmutable $now = null) {}
+
     public function overview(array $query): array
     {
         $settings = Config::getAnalyticsSettings();
@@ -21,8 +24,9 @@ class Overview
         $granularity = $query['granularity'] ?? 'day';
         if (!in_array($granularity, ['day', 'week', 'month'], true)) { throw new Problem('invalid_granularity', 'Granularity must be day, week, or month.'); }
         if ($to < $from || $from->diff($to)->days >= $settings['retentionDays']) { throw new Problem('invalid_period', 'The date range must be ordered and fit within the configured analytics retention.'); }
-        $oldest = (new DateTimeImmutable('today', $zone))->modify('-' . ($settings['retentionDays'] - 1) . ' days');
-        if ($from < $oldest || $to > new DateTimeImmutable('today', $zone)) { throw new Problem('invalid_period', 'The requested dates are outside the available analytics period.'); }
+        $today = ($this->now ?? new DateTimeImmutable('now'))->setTimezone($zone)->setTime(0, 0);
+        $oldest = $today->modify('-' . ($settings['retentionDays'] - 1) . ' days');
+        if ($from < $oldest || $to > $today) { throw new Problem('invalid_period', 'The requested dates are outside the available analytics period.'); }
         $fromText = $from->format('Y-m-d'); $toText = $to->format('Y-m-d');
         $trackingStart = Db::fetchAssoc('SELECT tracking_started_on FROM cms_analytics_meta WHERE id = 1');
         $complete = is_array($trackingStart) && $fromText >= (string) $trackingStart['tracking_started_on'];

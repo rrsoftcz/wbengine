@@ -815,7 +815,13 @@ daily counts and lifetime page/box totals; lifetime article counts remain in
 `cms_articles.views`. No visitor identifiers or individual request rows are stored.
 Run `vendor/bin/wbengine.php analytics:prune --config=/site/src/Config/Settings.json`
 regularly to remove at most 1000 expired daily rows per invocation. Lifetime totals
-are not pruned.
+are not pruned. Discovery (`GET /api/v2`) reports the retention as
+`capabilities.analytics.retention_days`, so a client offers only periods the site keeps.
+
+Every anonymous `GET` of a public HTML page is a view, whoever sends it. A health check
+or an uptime monitor that loads a page with `GET` every 30 seconds adds 2,880 views a
+day: let it send `HEAD` (the whole application still runs and the status is checked,
+but nothing is counted) or request a static file such as `/favicon.ico`.
 
 ### MCP server
 
