@@ -12,6 +12,19 @@ reads this file to show its changelog page, so the structure is checked by a tes
 
 ## [Unreleased]
 
+### Added
+
+- Daily visitors in analytics, without cookies and without keeping who visited. A visitor is a one-way fingerprint of the client address and browser name, keyed with a random secret of the day; when a day begins, the secrets and fingerprints of the days before are deleted, so only the daily numbers stay. The overview (`/api/v2/analytics/overview`) reports `visitors` in the totals, the series, per language and since measuring began; weeks and months add up their days. Needs migration `6.9.0/014-analytics-visitors.sql`, which `doctor` checks.
+- Counting from the page, `analytics.counting`: `script` adds a small deferred script that reports the view with `navigator.sendBeacon` once the page is shown, `image` a 1x1 image for sites without scripts. Clients that only download the HTML, most scrapers, are no longer counted. The page carries a signed token of its content (`analytics.signingKey`, or a key derived from the database credentials), so cached pages count too and a forged token is ignored. The default `server` counts as before. Discovery reports the mode as `capabilities.analytics.counting`.
+
+### Changed
+
+- Declared bots are not counted: search engines, SEO tools, AI agents, scanners, monitors, HTTP libraries and clients that name no browser engine. On a live site they were 43% of all page views. The page is still built and cached the same for them, so a bot that fills the page cache does not stop the counting of the visitors after it. Article views in `cms_articles.views` follow the same rule.
+
+### Fixed
+
+- `doctor` named the wrong folder (`4.0.0`) for a missing migration from 4.10.0 onwards.
+
 ## [6.8.0] - 2026-12-13
 
 ### Added

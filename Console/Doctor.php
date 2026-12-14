@@ -14,6 +14,8 @@ final class Doctor
     public const SCHEMA_ARTICLE_HIDDEN = ['cms_articles'=>['hidden']];
     /** Schema of migrations/6.7.0/013: views of a page per language. */
     public const SCHEMA_ANALYTICS_LOCALE = ['cms_analytics_daily'=>['locale'], 'cms_analytics_totals'=>['locale']];
+    /** Schema of migrations/6.9.0/014: daily visitors. */
+    public const SCHEMA_ANALYTICS_VISITORS = ['cms_analytics_meta'=>['visitors'], 'cms_analytics_visitors'=>['day','locale','visitors'], 'cms_analytics_seen'=>['day','fingerprint'], 'cms_analytics_salt'=>['day','salt']];
     public const SCHEMA_CHANGE_LOG = ['cms_api_changes'=>['source','local_user_id'], 'cms_api_audit'=>['detail']];
 
     /** Schema of migrations/4.0.0/006: first-party analytics, shared with the integration screen preflight. */
@@ -72,7 +74,9 @@ final class Doctor
             '011'=>[!empty($config['apiV2']['enabled']), self::SCHEMA_INTEGRATIONS_IPS],
             '012'=>[!empty($config['apiV2']['enabled']), self::SCHEMA_ARTICLE_HIDDEN],
             '013'=>[!empty($config['analytics']['enabled']), self::SCHEMA_ANALYTICS_LOCALE],
+            '014'=>[!empty($config['analytics']['enabled']), self::SCHEMA_ANALYTICS_VISITORS],
         ];
+        $versions = ['008'=>'4.8.0', '009'=>'4.10.0', '010'=>'5.0.0', '011'=>'6.1.0', '012'=>'6.2.0', '013'=>'6.7.0', '014'=>'6.9.0'];
         $databaseDown = false;
         foreach ($requirements as $number => [$enabled, $schema]) {
             if (!$enabled && !$inspectOptional) { $report['migration.' . $number] = ['status'=>'skip','action'=>'Optional feature disabled.']; continue; }
@@ -83,7 +87,7 @@ final class Doctor
             catch (\Throwable) { $ok = false; $databaseDown = true; }
             finally { restore_error_handler(); }
             if (!$enabled && !$ok) { $report['migration.' . $number] = ['status'=>'skip', 'action'=>'Optional schema missing or DB unavailable; feature disabled. Apply only after backup when needed.']; continue; }
-            $add('migration.' . $number, $ok, "Review and apply optional migrations/" . ($number === '008' ? '4.8.0' : '4.0.0') . "/$number SQL manually after backup; verify DB connectivity. No DDL was executed.");
+            $add('migration.' . $number, $ok, "Review and apply optional migrations/" . ($versions[$number] ?? '4.0.0') . "/$number SQL manually after backup; verify DB connectivity. No DDL was executed.");
         }
         return $report;
     }

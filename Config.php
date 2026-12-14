@@ -321,7 +321,17 @@ class Config
         if (false === $retention || $retention < 31 || $retention > 365) {
             throw new \InvalidArgumentException('analytics.retentionDays must be an integer from 31 to 365.');
         }
-        return ['enabled' => true === ($settings['enabled'] ?? false), 'timezone' => $timezone, 'retentionDays' => $retention];
+        // How a view reaches the counters: "server" counts while the page is built, "script" when a small
+        // script of the page reports it from the browser, "image" when the browser loads a tiny image.
+        $counting = $settings['counting'] ?? 'server';
+        if (!in_array($counting, ['server', 'script', 'image'], true)) {
+            throw new \InvalidArgumentException('analytics.counting must be "server", "script" or "image".');
+        }
+        $key = $settings['signingKey'] ?? null;
+        if (null !== $key && (!is_string($key) || strlen($key) < 32)) {
+            throw new \InvalidArgumentException('analytics.signingKey must be a string of at least 32 characters.');
+        }
+        return ['enabled' => true === ($settings['enabled'] ?? false), 'timezone' => $timezone, 'retentionDays' => $retention, 'counting' => $counting, 'signingKey' => $key];
     }
 
     /**

@@ -18,6 +18,11 @@ final class Maintenance
         $current = ($today ?? new DateTimeImmutable('today', $zone))->setTimezone($zone)->setTime(0, 0);
         $oldest = $current->modify('-' . ($settings['retentionDays'] - 1) . ' days')->format('Y-m-d');
         Db::query('DELETE FROM cms_analytics_daily WHERE day < ? ORDER BY day LIMIT ?', [$oldest, $batch]);
-        return (int) Db::getAffected();
+        $deleted = (int) Db::getAffected();
+        if (Schema::hasVisitors()) {
+            Db::query('DELETE FROM cms_analytics_visitors WHERE day < ? ORDER BY day LIMIT ?', [$oldest, $batch]);
+            $deleted += (int) Db::getAffected();
+        }
+        return $deleted;
     }
 }

@@ -60,21 +60,34 @@ class Tracker
         $this->eventCount++;
     }
 
+    /** True once the application confirmed an anonymous public HTML page. */
+    public function isPublicPage(): bool
+    {
+        return null !== $this->publicSiteId;
+    }
+
     /** Cache payload is limited to public content identifiers, never request metadata. */
     public function metadata(): array
     {
         return array_values($this->events);
     }
 
-    public function flush(?DateTimeImmutable $now = null): void
+    /**
+     * Store the views of this request. Counting::onServer() decides whether the caller flushes at all.
+     * @param array|null $visitor ['address' => ..., 'userAgent' => ...] to count the daily visitor, see Counting::visitor()
+     */
+    public function flush(?DateTimeImmutable $now = null, ?array $visitor = null): void
     {
         if ($this->flushed) { return; }
         $this->flushed = true;
-        self::persist($this->metadata(), $now, false);
+        self::persist($this->metadata(), $now, false, $visitor);
     }
 
-    /** A cached page hit replays the same validated content dimensions. */
-    public static function flushMetadata(array $events, ?DateTimeImmutable $now = null): void
+    /**
+     * A cached page hit, or the browser's report of a shown page, replays the same validated content dimensions.
+     * Both also add the article views to cms_articles, which a page built on the server does itself.
+     */
+    public static function flushMetadata(array $events, ?DateTimeImmutable $now = null, ?array $visitor = null): void
     {
         $page = null;
         $locale = '';
@@ -100,10 +113,10 @@ class Tracker
             $budget -= $repeat;
         }
         $tracker->flushed = true;
-        self::persist($tracker->metadata(), $now, true);
+        self::persist($tracker->metadata(), $now, true, $visitor);
     }
 
-    private static function persist(array $events, ?DateTimeImmutable $now, bool $cachedHit): void
+    private static function persist(array $events, ?DateTimeImmutable $now, bool $cachedHit, ?array $visitor = null): void
     {
         if (!$events) { return; }
         try {
@@ -121,6 +134,9 @@ class Tracker
                 self::upsertDaily($events, $day);
                 self::upsertLifetime($events);
                 if ($cachedHit) { self::incrementCachedArticleViews($events); }
+                if (null !== $visitor && 'page' === ($events[0]['entity_type'] ?? null)) {
+                    Visitors::count($day, (string) ($events[0]['locale'] ?? ''), (string) ($visitor['address'] ?? ''), (string) ($visitor['userAgent'] ?? ''));
+                }
                 $connection->commit();
             } catch (\Throwable $e) {
                 $connection->rollback();

@@ -80,6 +80,10 @@ class ArticleModel extends ModelAbstract {
         if (is_object($application) && method_exists($application, 'getAnalyticsTracker')) {
             $application->getAnalyticsTracker()->record($this->site->getSiteId(), 'article', $id);
         }
+        // A declared bot is not a reader. Counting from the page adds the view when the browser reports it.
+        if (!\Wbengine\Analytics\Counting::onServer()) {
+            return true;
+        }
         $settings = Config::getViewCounterSettings();
         $write = function ($count) use ($id) {
             Db::query(sprintf("UPDATE %s SET views = views + ? WHERE id = ?;", S_TABLE_ARTICLES), array((int)$count, $id));

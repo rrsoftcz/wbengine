@@ -241,8 +241,10 @@ class PageCache
         header('X-WBengine-Cache: HIT');
         header('ETag: ' . $page['etag']);
 
-        if (3 === ($page['format'] ?? null) && isset($page['analytics']) && is_array($page['analytics'])) {
-            \Wbengine\Analytics\Tracker::flushMetadata($page['analytics']);
+        // Counting from the page: the stored page carries the snippet, and the browser reports the view.
+        if (3 === ($page['format'] ?? null) && isset($page['analytics']) && is_array($page['analytics'])
+            && \Wbengine\Analytics\Counting::onServer()) {
+            \Wbengine\Analytics\Tracker::flushMetadata($page['analytics'], null, \Wbengine\Analytics\Counting::visitor());
         }
 
         if (($_SERVER['HTTP_IF_NONE_MATCH'] ?? '') === $page['etag']) {

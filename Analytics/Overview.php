@@ -41,9 +41,19 @@ class Overview
         $rows = Db::fetchAllAssoc('SELECT ' . $periodExpr . ' AS period_start, entity_type, SUM(views) AS views FROM cms_analytics_daily WHERE day BETWEEN ? AND ?' . $localeSql . ' GROUP BY period_start, entity_type ORDER BY period_start', array_merge([$fromText, $toText], $localeParams));
         $series = $this->series($from, $to, $granularity, $rows);
         $totals = ['page_views' => 0, 'article_views' => 0, 'box_appearances' => 0];
+        $visitors = Schema::hasVisitors();
+        if ($visitors) {
+            // Daily visitors; a week or a month adds its days up (a visitor of three days counts three times).
+            $daily = Db::fetchAllAssoc('SELECT ' . $periodExpr . ' AS period_start, SUM(visitors) AS visitors FROM cms_analytics_visitors WHERE day BETWEEN ? AND ?' . $localeSql . ' GROUP BY period_start', array_merge([$fromText, $toText], $localeParams));
+            $byPeriod = array_column($daily, 'visitors', 'period_start');
+            foreach ($series as &$point) { $point['visitors'] = (int) ($byPeriod[$point['period_start']] ?? 0); }
+            unset($point);
+            $totals['visitors'] = 0;
+        }
         foreach ($series as $row) { foreach (array_keys($totals) as $key) { $totals[$key] += $row[$key]; } }
         return [
             'timezone' => $timezone,
+            'visitors' => $visitors,
             'period' => ['from' => $fromText, 'to' => $toText, 'granularity' => $granularity, 'complete' => $complete],
             'totals' => $totals,
             'lifetime_totals' => $this->lifetimeTotals(),
@@ -80,6 +90,16 @@ class Overview
     }
 
     private function lifetimeTotals(): array
+    {
+        $totals = $this->lifetimeViews();
+        if (Schema::hasVisitors()) {
+            $meta = Db::fetchAssoc('SELECT visitors FROM cms_analytics_meta WHERE id = 1');
+            $totals['visitors'] = (int) ($meta['visitors'] ?? 0);
+        }
+        return $totals;
+    }
+
+    private function lifetimeViews(): array
     {
         $rows = Db::fetchAllAssoc('SELECT entity_type, SUM(views) AS views FROM cms_analytics_totals GROUP BY entity_type');
         $totals = ['page_views' => 0, 'article_views' => 0, 'box_appearances' => 0];
@@ -123,6 +143,16 @@ class Overview
             $by[$key] ??= ['locale' => '' === $key ? null : $key, 'page_views' => 0, 'article_views' => 0, 'box_appearances' => 0];
             $field = match ($row['entity_type']) { 'page' => 'page_views', 'article' => 'article_views', default => 'box_appearances' };
             $by[$key][$field] = (int) $row['views'];
+        }
+        if (Schema::hasVisitors()) {
+            foreach ($by as &$entry) { $entry['visitors'] = 0; }
+            unset($entry);
+            $rows = Db::fetchAllAssoc('SELECT locale, SUM(visitors) AS visitors FROM cms_analytics_visitors WHERE day BETWEEN ? AND ?' . (null === $locale ? '' : ' AND locale = ?') . ' GROUP BY locale', null === $locale ? [$from, $to] : [$from, $to, $locale]);
+            foreach ($rows as $row) {
+                $key = (string) $row['locale'];
+                $by[$key] ??= ['locale' => '' === $key ? null : $key, 'page_views' => 0, 'article_views' => 0, 'box_appearances' => 0, 'visitors' => 0];
+                $by[$key]['visitors'] = (int) $row['visitors'];
+            }
         }
         $list = array_values($by);
         usort($list, static fn(array $a, array $b): int => [$b['page_views'], (string) $a['locale']] <=> [$a['page_views'], (string) $b['locale']]);
